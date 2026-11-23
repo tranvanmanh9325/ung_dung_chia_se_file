@@ -1,35 +1,16 @@
 #ifndef USER_REPO_H
 #define USER_REPO_H
-#include "models.h"
+
 #include <stdbool.h>
-#include <libpq-fe.h>
+#include "../db_types.h"
+#include "models.h"
 
-// Queries
-static const char* QUERY_CHECK_USERNAME_EXIST =
-    "SELECT EXISTS ( "
-        "SELECT 1 "
-        "FROM users "
-        "WHERE name = $1 "
-    ");";
+int user_repo_init(void);
 
-static const char* QUERY_REGISTER_ACCOUNT =
-    "INSERT INTO users (name, password) "
-    "VALUES ($1, $2) "
-    "RETURNING id, name, created_at;";
+int check_username_exist(PGconn *conn, const char *name, bool *res);
+int register_account(PGconn *conn, const char *name, const char *password_plain, User *user);
+int check_credentials(PGconn *conn, const char *name, const char *password_plain, bool *check, User *out_user);
+int get_user_by_id(PGconn *conn, long user_id, User *out_user, bool *found);
+int update_user_password(PGconn *conn, long user_id, const char *old_password_plain, const char *new_password_plain, bool *old_matched);
 
-static const char* QUERY_GET_USER_AUTHENTICATION =
-    "SELECT name, password "
-    "FROM users "
-    "WHERE name = $1;";
-
-static const char* QUERY_UPDATE_LAST_LOGIN = 
-    "UPDATE users "
-    "SET last_login_at = CURRENT_TIMESTAMP "
-    "WHERE id = $1 "
-    "RETURNING last_login_at; ";
-
-void check_username_exist(PGconn* conn, const char* name, bool* res);
-void register_account(PGconn* conn, const char* name, const char* password_plain, User* user);
-void check_credentials(PGconn* conn, const char* name, const char* password_plain, bool* check);
-
-#endif
+#endif /* USER_REPO_H */

@@ -4,17 +4,39 @@
 #include "database.h"
 #include "config.h"
 
-PGconn* db_connect() {
-    char conninfo[256];
-    snprintf(conninfo, sizeof(conninfo), "host=%s port=%d dbname=%s user=%s password=%s",
-             DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASS);
+PGconn* db_connect(void) {
+    const char *database_url = getenv("DATABASE_URL");
+    PGconn *conn = NULL;
 
-    PGconn* conn = PQconnectdb(conninfo);
-    if (PQstatus(conn) != CONNECTION_OK) {
-        fprintf(stderr, "[DB] Connection to database failed: %s\n", PQerrorMessage(conn));
-        PQfinish(conn);
+    if (database_url != NULL && database_url[0] != '\0') {
+        conn = PQconnectdb(database_url);
+    } else {
+        const char *host = getenv("DB_HOST");
+        const char *port_str = getenv("DB_PORT");
+        const char *dbname = getenv("DB_NAME");
+        const char *user = getenv("DB_USER");
+        const char *pass = getenv("DB_PASS");
+
+        char conninfo[512];
+        snprintf(conninfo, sizeof(conninfo),
+                 "host=%s port=%s dbname=%s user=%s password=%s",
+                 (host && host[0]) ? host : DB_HOST,
+                 (port_str && port_str[0]) ? port_str : "5432",
+                 (dbname && dbname[0]) ? dbname : DB_NAME,
+                 (user && user[0]) ? user : DB_USER,
+                 (pass != NULL) ? pass : DB_PASS);
+        conn = PQconnectdb(conninfo);
+    }
+
+    if (conn == NULL || PQstatus(conn) != CONNECTION_OK) {
+        fprintf(stderr, "[DB] Connection to database failed: %s\n",
+                conn != NULL ? PQerrorMessage(conn) : "out of memory");
+        if (conn != NULL) {
+            PQfinish(conn);
+        }
         return NULL;
     }
+
     printf("[DB] Connected to database successfully.\n");
     return conn;
 }
@@ -46,16 +68,11 @@ Status db_execute(PGconn* conn, const char* query, int param_count, const char* 
     ExecStatusType status = PQresultStatus(*result);
 
     if (status != PGRES_TUPLES_OK && status != PGRES_COMMAND_OK) {
-
         fprintf(stderr, "[DB] Query failed: %s\n", PQresultErrorMessage(*result));
-
         PQclear(*result);
         *result = NULL;
-
         return DB_EXECUTE_FAILED;
     }
 
     return DB_EXECUTE_SUCCESS;
 }
-
-

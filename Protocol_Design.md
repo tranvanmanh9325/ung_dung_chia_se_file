@@ -83,6 +83,11 @@ Toàn bộ các lệnh giao thức sử dụng `500 Server Error` làm mã lỗi
 | `200` | `Connection Successful` | Kết nối đến Server thành công |
 | `201` | `User Disconnected` | Người dùng đã ngắt kết nối |
 | `500` | `Server Error` | Có lỗi Server chưa được định nghĩa |
+| `501` | `Bad Command` | Lệnh không tồn tại hoặc dòng lệnh không hợp lệ |
+| `502` | `Invalid Syntax` | Sai số lượng hoặc cú pháp tham số |
+| `503` | `Invalid Username` | Tên đăng nhập không đúng định dạng |
+| `504` | `Invalid Password` | Mật khẩu không đúng định dạng |
+| `505` | `Not Implemented` | Lệnh chưa được triển khai handler |
 
 ### 2.3. Response code cho xác thực và quản lý tài khoản
 
@@ -91,6 +96,8 @@ Toàn bộ các lệnh giao thức sử dụng `500 Server Error` làm mã lỗi
 | `210` | `Register Successful` | Đăng ký tài khoản thành công |
 | `211` | `Login Successful` | Đăng nhập thành công |
 | `212` | `Logout Successful` | Đăng xuất thành công |
+| `213` | `Profile Retrieved` | Lấy thông tin tài khoản hiện tại thành công |
+| `214` | `Password Changed` | Đổi mật khẩu thành công |
 | `510` | `User Existed` | Username đã được sử dụng |
 | `511` | `Authentication Failed` | Username hoặc password không chính xác |
 | `512` | `Username Missing` | Chưa cung cấp username |
@@ -260,6 +267,55 @@ LOGOUT
 
 - `212 Logout Successful`: Đăng xuất thành công.
 - `452 Session Invalid`: Session không hợp lệ.
+- `500 Server Error`: Lỗi Server.
+
+### 3.3.1. Xem thông tin tài khoản hiện tại
+
+**Request:**
+
+```text
+WHOAMI
+```
+
+Hoặc:
+
+```text
+PROFILE
+```
+
+**Quy trình xử lý:**
+
+- B1: Kiểm tra người dùng đã đăng nhập chưa.
+- B2: Truy vấn thông tin tài khoản hiện tại từ database (không trả về trường `password`).
+- B3: Trả về `id`, `name`, `current_group_id`, `current_directory`, `last_login_at`.
+
+**Trả về:**
+
+- `213 Profile Retrieved <data>`: Lấy thông tin tài khoản thành công.
+- `452 Session Invalid`: Chưa đăng nhập.
+- `500 Server Error`: Lỗi Server.
+
+### 3.3.2. Đổi mật khẩu tài khoản
+
+**Request:**
+
+```text
+CHANGE_PASSWORD <old_password> <new_password>
+```
+
+**Quy trình xử lý:**
+
+- B1: Kiểm tra người dùng đã đăng nhập chưa.
+- B2: Kiểm tra mật khẩu mới hợp lệ.
+- B3: Xác thực mật khẩu cũ qua libsodium.
+- B4: Băm mật khẩu mới và cập nhật vào bảng `users`.
+
+**Trả về:**
+
+- `214 Password Changed`: Đổi mật khẩu thành công.
+- `511 Authentication Failed`: Mật khẩu cũ không chính xác.
+- `504 Invalid Password`: Mật khẩu mới không hợp lệ.
+- `452 Session Invalid`: Chưa đăng nhập.
 - `500 Server Error`: Lỗi Server.
 
 ### 3.4. Tạo nhóm chia sẻ

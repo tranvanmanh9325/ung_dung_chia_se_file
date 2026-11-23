@@ -9,3 +9,5 @@ storage/
 *.gcda
 *.gcov
 coverage/
+.DS_Store
+logs/
