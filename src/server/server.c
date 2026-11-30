@@ -153,23 +153,35 @@ static void handle_client_readable(FileShareServer *srv, int cfd)
 
     bool should_close = false;
 
-    for (;;) {
+    char tmp[4096];
+    char line[PROTO_MAX_LINE_LEN];
+    /* Giới hạn số lần đọc để poll còn phục vụ client khác. */
+    for (int reads = 0; reads < 4 && !should_close; ++reads) {
         size_t avail = NET_STREAM_BUF_SIZE - s->stream.len;
-        if (avail == 0) {
-            net_send_response(cfd, RESP_INVALID_SYNTAX, "Invalid Syntax", "Line too long");
-            logger_log(LOG_WARN, s->client_addr, s->user_id, "RECV", 0, 0,
-                       RESP_INVALID_SYNTAX, "Input buffer overflow");
-            should_close = true;
-            break;
-        }
-
-        char tmp[4096];
         size_t to_read = avail < sizeof(tmp) ? avail : sizeof(tmp);
         ssize_t n = recv(cfd, tmp, to_read, MSG_DONTWAIT);
         if (n > 0) {
             if (net_stream_feed(&s->stream, tmp, (size_t)n) < 0) {
                 should_close = true;
                 break;
+            }
+            for (;;) {
+                int rc = net_stream_next_line(&s->stream, line, sizeof(line));
+                if (rc < 0) {
+                    net_send_response(cfd, RESP_INVALID_SYNTAX, "Invalid Syntax", "Line too long");
+                    logger_log(LOG_WARN, s->client_addr, s->user_id, "RECV", 0, 0,
+                               RESP_INVALID_SYNTAX, "Line too long");
+                    should_close = true;
+                    break;
+                }
+                if (rc == 0) {
+                    break;
+                }
+                session_touch(s, time(NULL));
+                if (router_dispatch(&srv->ctx, s, line) != 0) {
+                    should_close = true;
+                    break;
+                }
             }
             continue;
         }
@@ -192,26 +204,6 @@ static void handle_client_readable(FileShareServer *srv, int cfd)
                    "Socket read error");
         should_close = true;
         break;
-    }
-
-    if (!should_close) {
-        char line[PROTO_MAX_LINE_LEN];
-        for (;;) {
-            int rc = net_stream_next_line(&s->stream, line, sizeof(line));
-            if (rc < 0) {
-                net_send_response(cfd, RESP_INVALID_SYNTAX, "Invalid Syntax", "Line too long");
-                should_close = true;
-                break;
-            }
-            if (rc == 0) {
-                break;
-            }
-            session_touch(s, time(NULL));
-            if (router_dispatch(&srv->ctx, s, line) != 0) {
-                should_close = true;
-                break;
-            }
-        }
     }
 
     if (should_close) {

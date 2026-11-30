@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "../../src/common/net_io.h"
@@ -50,6 +51,50 @@ static void send_cmd_expect(int fd, net_stream_t *stream, const char *cmd, const
     char line[PROTO_MAX_LINE_LEN];
     assert(net_read_line_blocking(fd, stream, line, sizeof(line)) == 1);
     assert(strncmp(line, prefix, strlen(prefix)) == 0);
+}
+
+enum { BURST_COUNT = 3000 };
+
+static void *send_burst(void *arg)
+{
+    int fd = *(int *)arg;
+    const char cmd[] = "WHOAMI\r\n";
+    char buf[BURST_COUNT * (sizeof(cmd) - 1)];
+    for (size_t i = 0; i < sizeof(buf); i += sizeof(cmd) - 1) {
+        memcpy(buf + i, cmd, sizeof(cmd) - 1);
+    }
+    assert(send(fd, buf, sizeof(buf), MSG_NOSIGNAL) == (ssize_t)sizeof(buf));
+    return NULL;
+}
+
+static void test_pipelined_commands(uint16_t port)
+{
+    net_stream_t stream;
+    int fd = connect_client(port, &stream);
+    struct timeval timeout = { .tv_sec = 5 };
+    assert(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
+
+    pthread_t sender;
+    assert(pthread_create(&sender, NULL, send_burst, &fd) == 0);
+    char line[PROTO_MAX_LINE_LEN];
+    for (int i = 0; i < BURST_COUNT; ++i) {
+        assert(net_read_line_blocking(fd, &stream, line, sizeof(line)) == 1);
+        assert(strncmp(line, "452 ", 4) == 0);
+    }
+    assert(pthread_join(sender, NULL) == 0);
+
+    char cmd[PROTO_MAX_LINE_LEN + 2];
+    memset(cmd, ' ', sizeof(cmd));
+    memcpy(cmd, "WHOAMI", 6);
+    memcpy(cmd + PROTO_MAX_LINE_LEN - 1, "\r\n", 3);
+    send_cmd_expect(fd, &stream, cmd, "452 ");
+
+    memset(cmd, 'x', PROTO_MAX_LINE_LEN);
+    assert(net_send_all(fd, cmd, PROTO_MAX_LINE_LEN) == PROTO_MAX_LINE_LEN);
+    assert(net_read_line_blocking(fd, &stream, line, sizeof(line)) == 1);
+    assert(strcmp(line, "502 Invalid Syntax Line too long") == 0);
+    assert(net_read_line_blocking(fd, &stream, line, sizeof(line)) == 0);
+    close(fd);
 }
 
 int main(void)
@@ -156,6 +201,8 @@ int main(void)
     assert(strncmp(line, "450 Session Expired", 19) == 0);
     close(c3);
     close(c1);
+
+    test_pipelined_commands(srv.port);
 
     server_stop(&srv);
     pthread_join(srv_th, NULL);

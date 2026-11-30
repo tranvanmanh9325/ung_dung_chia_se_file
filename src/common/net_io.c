@@ -42,7 +42,12 @@ int net_stream_next_line(net_stream_t *s, char *out_line, size_t out_size)
 
     char *nl = memchr(s->buf, '\n', s->len);
     if (nl == NULL) {
-        if (s->len >= NET_STREAM_BUF_SIZE || s->len >= out_size) {
+        size_t line_len = s->len;
+        /* CR cuối bộ đệm có thể thuộc CRLF bị tách gói. */
+        if (line_len > 0 && s->buf[line_len - 1] == '\r') {
+            line_len--;
+        }
+        if (s->len >= NET_STREAM_BUF_SIZE || line_len >= out_size) {
             return -1;
         }
         return 0;
