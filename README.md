@@ -19,8 +19,7 @@ make coverage
 make clean
 ```
 
-Server và client hiện in một dòng khi chạy. Bước này chỉ cần thư viện
-`libpq` để liên kết server, chưa cần dựng PostgreSQL.
+Các test đơn vị chạy độc lập. Test tích hợp dùng CSDL `fileshare_test`.
 
 Với công cụ để mã hoá mật khẩu người dùng, sử dụng thư viện `libsodium`.
 
@@ -33,3 +32,15 @@ Trong MacOS sử dụng Homebrew
 ```sh
 brew install libsodium
 ```
+
+## PostgreSQL cho test trên WSL
+
+Từ PowerShell tại thư mục repo, lấy tên user WSL mặc định rồi chạy script bằng root.
+
+```powershell
+$wslUser = (wsl -e id -un | Select-Object -Last 1).Trim()
+wsl -u root -e sh scripts/setup_db.sh $wslUser
+```
+
+Script cài PostgreSQL nếu thiếu, khởi động dịch vụ và nạp schema vào
+`fileshare_test`. Chạy `make test` từ Ubuntu WSL bằng user mặc định.
