@@ -35,20 +35,21 @@ static const char * const QUERY_CHECK_DUPLICATE_ENTRY =
     "    AND type = $4"
     ");";
 
+/* Chốt kiểu tên vì tham số này cũng được dùng để ghép đường dẫn. */
 static const char * const QUERY_INSERT_ENTRY =
     "INSERT INTO entries (name, type, path, uploader_id, group_id, parent_id) "
-    "SELECT $1, $2, "
+    "SELECT $1::text, $2::text, "
     "    CASE "
-    "        WHEN $3 IS NULL THEN g.dir_path || '/' || $1 "
+    "        WHEN $3::bigint IS NULL THEN g.dir_path || '/' || $1 "
     "        ELSE parent.path || '/' || $1 "
     "    END, "
-    "    $4, g.id, $3 "
+    "    $4::bigint, g.id, $3 "
     "FROM groups g "
     "LEFT JOIN entries parent "
     "    ON parent.id = $3 "
     "    AND parent.group_id = g.id "
     "    AND parent.type = 'DIRECTORY' "
-    "WHERE g.id = $5 "
+    "WHERE g.id = $5::bigint "
     "    AND ($3 IS NULL OR parent.id IS NOT NULL) "
     "RETURNING id, name, type, path, uploader_id, group_id, parent_id, uploaded_at;";
 
