@@ -67,6 +67,28 @@ static void *send_burst(void *arg)
     return NULL;
 }
 
+static void test_register_half_close(uint16_t port)
+{
+    net_stream_t stream;
+    int fd = connect_client(port, &stream);
+    struct timeval timeout = { .tv_sec = 5 };
+    assert(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
+
+    const char cmd[] = "REGISTER eve secret123\r\n";
+    assert(net_send_all(fd, cmd, sizeof(cmd) - 1) == (ssize_t)(sizeof(cmd) - 1));
+    assert(shutdown(fd, SHUT_WR) == 0);
+
+    char line[PROTO_MAX_LINE_LEN];
+    assert(net_read_line_blocking(fd, &stream, line, sizeof(line)) == 1);
+    assert(strncmp(line, "210 ", 4) == 0);
+    assert(net_read_line_blocking(fd, &stream, line, sizeof(line)) == 0);
+    close(fd);
+
+    fd = connect_client(port, &stream);
+    send_cmd_expect(fd, &stream, "LOGIN eve secret123\r\n", "211 ");
+    close(fd);
+}
+
 static void test_pipelined_commands(uint16_t port)
 {
     net_stream_t stream;
@@ -202,6 +224,7 @@ int main(void)
     close(c3);
     close(c1);
 
+    test_register_half_close(srv.port);
     test_pipelined_commands(srv.port);
 
     server_stop(&srv);
