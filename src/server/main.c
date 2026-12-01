@@ -6,11 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../common/protocol.h"
-#include "db/database.h"
-#include "db/repository/user_repo.h"
-#include "logger.h"
-#include "server.h"
+int start_server(int port) {
+    
+}
 
 static FileShareServer g_server;
 static volatile sig_atomic_t g_server_active = 0;
