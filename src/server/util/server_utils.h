@@ -23,4 +23,8 @@ Session* get_session(int client_fd);
 // Data transfer
 void send_all(int socket_fd, const void* data, size_t length);
 void recv_all(int socket_fd, void* buffer, size_t length);
+
+// Logging
+void log_write(const char* status, const char* message);
+
 #endif
