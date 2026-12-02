@@ -14,7 +14,7 @@ typedef struct {
     char current_dir[1024];     // Current directory path
 } ClientSession;
 
-void build_request(
+int build_request(
     const char* command,
     const char* arguments[],
     size_t argument_count,
@@ -22,7 +22,7 @@ void build_request(
     size_t buffer_size
 );
 
-bool parse_response(
+int parse_response(
     const char* response_buffer,
     int* response_code,
     char* response_message,

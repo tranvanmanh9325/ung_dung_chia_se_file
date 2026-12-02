@@ -9,5 +9,6 @@
 
 #define MAX_CONNECTIONS 128
 #define BUFFER_SIZE 4096
+#define LOG_FILE_PATH "../server/logs/server.log"
 
 #endif
