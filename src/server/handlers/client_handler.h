@@ -1,8 +1,10 @@
 #ifndef CLIENT_HANDLER_H
 #define CLIENT_HANDLET_H
 
-void handle_register(int client_fd);
-void handle_login(int client_fd);
+#include <libpq-fe.h>
+
+void handle_register(int client_fd, PGconn *conn, const char *username, const char *password);
+void handle_login(int client_fd, PGconn *conn, const char *username, const char *password);
 void handle_logout(int client_fd);
 
 void handle_see_all_groups(int client_fd, void* output);
