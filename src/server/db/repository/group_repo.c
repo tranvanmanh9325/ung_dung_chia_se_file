@@ -86,7 +86,7 @@ void get_all_group_members(PGconn *conn, long group_id, User **members)
     PQclear(result);
 }
 
-void get_all_groups_of_user(PGconn *conn, long user_id, Group **groups)
+int get_all_groups_of_user(PGconn *conn, long user_id, Group **groups)
 {
     *groups = NULL;
     char user_id_str[32];
@@ -116,6 +116,7 @@ void get_all_groups_of_user(PGconn *conn, long user_id, Group **groups)
     }
 
     PQclear(result);
+    return count;
 }
 
 void get_all_pending_requests(PGconn *conn, long group_id, Request **requests)

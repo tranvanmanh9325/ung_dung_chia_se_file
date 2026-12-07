@@ -5,7 +5,7 @@
 #include "models.h"
 
 void get_all_group_members(PGconn *conn, long group_id, User **members);
-void get_all_groups_of_user(PGconn *conn, long user_id, Group **groups);
+int get_all_groups_of_user(PGconn *conn, long user_id, Group **groups);
 void get_all_pending_requests(PGconn *conn, long group_id, Request **requests);
 void process_request(PGconn *conn, long request_id, const char *action);
 void remove_user_from_group(PGconn *conn, long user_id, long group_id);
