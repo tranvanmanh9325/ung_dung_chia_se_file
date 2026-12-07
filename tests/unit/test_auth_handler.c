@@ -9,6 +9,7 @@
 #include "../../src/common/constants.h"
 #include "../../src/server/db/database.h"
 #include "../../src/server/handlers/client_handler.h"
+#include "../../src/server/util/activity_log.h"
 #include "../../src/server/util/server_utils.h"
 
 static void expect(int fd, const char *response)
@@ -20,7 +21,7 @@ static void expect(int fd, const char *response)
     assert(memcmp(buf, response, n) == 0);
 }
 
-static void test_auth(PGconn *conn)
+static long test_auth(PGconn *conn)
 {
     int sv[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
@@ -76,6 +77,7 @@ static void test_auth(PGconn *conn)
     handle_login(sv[0], conn, name, password);
     expect(sv[1], "211 Login Successful\r\n");
     assert(s->logged_in && s->user_id > 0);
+    long user_id = s->user_id;
     handle_login(sv[0], conn, name, password);
     expect(sv[1], "514 Already Authenticated\r\n");
 
@@ -94,6 +96,7 @@ static void test_auth(PGconn *conn)
     remove_session(sv[0]);
     assert(close(sv[0]) == 0);
     assert(close(sv[1]) == 0);
+    return user_id;
 }
 
 int main(void)
@@ -107,7 +110,32 @@ int main(void)
     PGresult *res;
     assert(db_execute(conn, "BEGIN", 0, NULL, &res) == DB_EXECUTE_SUCCESS);
     PQclear(res);
-    test_auth(conn);
+    char path[] = "/tmp/fileshare_auth_log_XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    assert(close(fd) == 0);
+    assert(activity_log_open(path) == 0);
+    long user_id = test_auth(conn);
+    activity_log_close();
+
+    FILE *file = fopen(path, "r");
+    assert(file != NULL);
+    char log[4096];
+    size_t n = fread(log, 1, sizeof(log) - 1, file);
+    assert(feof(file) && !ferror(file));
+    log[n] = '\0';
+    assert(fclose(file) == 0);
+    assert(unlink(path) == 0);
+    assert(strstr(log, "test_pass") == NULL && strstr(log, "wrong_pass") == NULL);
+    assert(strstr(log, " user=0 action=REGISTER target=0 group=0 status=510\n") != NULL);
+    assert(strstr(log, " user=0 action=LOGIN target=0 group=0 status=511\n") != NULL);
+    char line[128];
+    snprintf(line, sizeof(line), " user=%ld action=REGISTER target=%ld group=0 status=210\n", user_id, user_id);
+    assert(strstr(log, line) != NULL);
+    snprintf(line, sizeof(line), " user=%ld action=LOGIN target=%ld group=0 status=211\n", user_id, user_id);
+    assert(strstr(log, line) != NULL);
+    snprintf(line, sizeof(line), " user=%ld action=LOGOUT target=%ld group=0 status=212\n", user_id, user_id);
+    assert(strstr(log, line) != NULL);
     assert(db_execute(conn, "ROLLBACK", 0, NULL, &res) == DB_EXECUTE_SUCCESS);
     PQclear(res);
     db_disconnect(conn);
