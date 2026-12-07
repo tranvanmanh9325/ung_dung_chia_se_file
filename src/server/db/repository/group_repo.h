@@ -17,4 +17,6 @@ int check_group_exists(PGconn *conn, long group_id, bool *exists);
 int check_group_member(PGconn *conn, long group_id, long user_id, bool *is_member);
 int check_group_owner(PGconn *conn, long group_id, long user_id, bool *is_owner);
 
+void create_group(PGconn* conn, const char* name);
+
 #endif /* GROUP_REPO_H */

@@ -49,27 +49,12 @@ void handle_see_all_groups(int client_fd, PGconn* conn, void* response) {
 
     // Construct response
     char* buffer = (char*)response;
-    size_t capacity = 65536;
-    size_t offset = 0;
 
-    int written = snprintf(
-        buffer + offset,
-        capacity - offset,
-        "225 Group Listed\r\n"
-    );
-
-    if (written < 0 || (size_t)written >= capacity - offset) {
-        free(groups);
-        return;
-    }
-
-    offset += (size_t)written;
+    buffer += sprintf(buffer, "225 Group Listed\r\n");
 
     for (int i = 0; i < count; i++) {
-
-        written = snprintf(
-            buffer + offset,
-            capacity - offset,
+        buffer += sprintf(
+            buffer,
             "ID: %ld\r\n"
             "Name: %s\r\n"
             "Dir: %s\r\n"
@@ -84,40 +69,24 @@ void handle_see_all_groups(int client_fd, PGconn* conn, void* response) {
             groups[i].created_at,
             groups[i].updated_at
         );
-
-        if (written < 0 || (size_t)written >= capacity - offset) {
-            log_write("ERROR", "Group response buffer overflow");
-            free(groups);
-            return;
-        }
-
-        offset += (size_t)written;
     }
 
-    // Terminate the entire list
     if (count == 0) {
-        written = snprintf(
-            buffer + offset,
-            capacity - offset,
-            "\r\n"
-        );
-
-        if (written < 0 || (size_t)written >= capacity - offset) {
-            free(groups);
-            return;
-        }
-
-        offset += (size_t)written;
+        buffer += sprintf(buffer, "\r\n");
     }
 
     // Send response
-    if (!send_all(client_fd, buffer, offset)) {
+    if (!send_all(client_fd, response, (size_t)(buffer - (char*)response))) {
         log_write("ERROR", "Failed to send group list");
-        free(groups);
-        return;
     }
 
-    log_write("INFO", "Group list sent successfully");
-
     free(groups);
+}
+
+void handle_create_group(int client_fd, PGconn* conn, void* output) {
+
+    // Find the client's session
+    Session* session = get_session(client_fd);
+
+    
 }

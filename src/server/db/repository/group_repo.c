@@ -350,3 +350,5 @@ int check_group_owner(PGconn *conn, long group_id, long user_id, bool *is_owner)
     PQclear(result);
     return 0;
 }
+
+void 
