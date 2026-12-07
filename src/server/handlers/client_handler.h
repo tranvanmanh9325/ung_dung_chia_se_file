@@ -10,7 +10,7 @@ void handle_logout(int client_fd);
 
 // Groups
 void handle_see_all_groups(int client_fd, PGconn* conn, void* response);
-void handle_create_group(int client_fd, PGconn* conn, void* output);
+void handle_create_group(int client_fd, PGconn *conn, const char *group_name);
 void handle_leave_group(int client_fd);
 
 // Join requests
