@@ -86,6 +86,7 @@ Các ID trong command được biểu diễn bằng số nguyên dương tương
 | `200` | `Connection Successful` | Kết nối đến Server thành công. |
 | `201` | `User Disconnected` | Người dùng đã ngắt kết nối. |
 | `500` | `Server Error` | Có lỗi Server chưa được định nghĩa. |
+| `515` | `User Not Authenticated` | Người dùng chưa được xác thực |
 
 ### 2.3. Response code cho xác thực và quản lý tài khoản
 
