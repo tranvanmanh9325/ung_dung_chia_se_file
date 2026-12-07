@@ -3,6 +3,9 @@
 #include <string.h>
 #include <stddef.h>
 #include <errno.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <sys/socket.h>
 
 int build_request(
     const char* command,

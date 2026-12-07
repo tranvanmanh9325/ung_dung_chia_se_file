@@ -54,6 +54,11 @@ static const char * const QUERY_CHECK_GROUP_OWNER =
     "    SELECT 1 FROM groups WHERE id = $1 AND owner_id = $2"
     ");";
 
+static const char * const QUERY_CREATE_GROUP =
+    "INSERT INTO groups (name, dir_path, owner_id) "
+    "VALUES ($1, $2, $3) "
+    "RETURNING id, name, dir_path, owner_id, created_at, updated_at;";
+
 void get_all_group_members(PGconn *conn, long group_id, User **members)
 {
     *members = NULL;
@@ -262,3 +267,5 @@ int check_group_owner(PGconn *conn, long group_id, long user_id, bool *is_owner)
     PQclear(result);
     return 0;
 }
+
+void 
