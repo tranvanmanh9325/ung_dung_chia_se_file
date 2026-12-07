@@ -5,6 +5,7 @@
 #include <libpq-fe.h>
 #include <string.h>
 #include "../util/server_utils.h"
+#include "../../common/constants.h"
 
 void handle_see_all_groups(int client_fd, PGconn* conn, void* response) {
 
@@ -83,10 +84,86 @@ void handle_see_all_groups(int client_fd, PGconn* conn, void* response) {
     free(groups);
 }
 
-void handle_create_group(int client_fd, PGconn* conn, void* output) {
-
+void handle_create_group(int client_fd, PGconn *conn, const char *group_name)
+{
     // Find the client's session
-    Session* session = get_session(client_fd);
+    Session *session = get_session(client_fd);
 
-    
+    if (session == NULL) {
+        send_all(client_fd, "500 Server Error\r\n",
+                 sizeof("500 Server Error\r\n") - 1);
+        return;
+    }
+
+    // Check authentication
+    if (!session->logged_in) {
+        send_all(client_fd, "515 User Not Authenticated\r\n",
+                 sizeof("515 User Not Authenticated\r\n") - 1);
+        return;
+    }
+
+    // Validate group name
+    if (group_name == NULL || group_name[0] == '\0') {
+        send_all(client_fd, "550 Group Name Missing\r\n",
+                 sizeof("550 Group Name Missing\r\n") - 1);
+        return;
+    }
+
+    // Reject whitespace-only names
+    int has_non_whitespace = 0;
+
+    for (int i = 0; group_name[i] != '\0'; i++) {
+        if (!isspace((unsigned char)group_name[i])) {
+            has_non_whitespace = 1;
+            break;
+        }
+    }
+
+    if (!has_non_whitespace) {
+        send_all(client_fd, "550 Group Name Missing\r\n",
+                 sizeof("550 Group Name Missing\r\n") - 1);
+        return;
+    }
+
+    if (conn == NULL) {
+        send_all(client_fd, "500 Server Error\r\n",
+                 sizeof("500 Server Error\r\n") - 1);
+        return;
+    }
+
+    // Create group in database
+    long group_id = create_group(conn, group_name, session->user_id);
+
+    if (group_id <= 0) {
+        send_all(client_fd, "500 Server Error\r\n",
+                 sizeof("500 Server Error\r\n") - 1);
+        return;
+    }
+
+    // Generate physical directory path
+    char physical_path[512];
+
+    snprintf(
+        physical_path,
+        sizeof(physical_path),
+        "%s/%ld",
+        SERVER_ROOT_DIR,
+        group_id
+    );
+
+    // Create physical directory
+    if (mkdir(physical_path, 0755) != 0) {
+        log_write("ERROR", "Failed to create group directory");
+
+        // Remove the database records if directory creation fails
+        delete_group(conn, group_id);
+
+        send_all(client_fd, "500 Server Error\r\n",
+                 sizeof("500 Server Error\r\n") - 1);
+        return;
+    }
+
+    // Send success response
+    send_all(client_fd, "220 Creation Successful\r\n",
+             sizeof("220 Creation Successful\r\n") - 1);
 }

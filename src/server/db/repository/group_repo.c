@@ -56,8 +56,20 @@ static const char * const QUERY_CHECK_GROUP_OWNER =
 
 static const char * const QUERY_CREATE_GROUP =
     "INSERT INTO groups (name, dir_path, owner_id) "
-    "VALUES ($1, $2, $3) "
-    "RETURNING id, name, dir_path, owner_id, created_at, updated_at;";
+    "VALUES ($1, 'TEMP', $2) "
+    "RETURNING id;";
+
+static const char * const QUERY_UPDATE_GROUP_DIR =
+    "UPDATE groups "
+    "SET dir_path = $1 "
+    "WHERE id = $2;";
+
+static const char * const QUERY_ADD_GROUP_OWNER =
+    "INSERT INTO users_groups (user_id, group_id) "
+    "VALUES ($1, $2);";
+
+static const char * const QUERY_DELETE_GROUP =
+    "DELETE FROM groups WHERE id = $1;";
 
 void get_all_group_members(PGconn *conn, long group_id, User **members)
 {
@@ -268,4 +280,89 @@ int check_group_owner(PGconn *conn, long group_id, long user_id, bool *is_owner)
     return 0;
 }
 
-void 
+int create_group(PGconn *conn, const char *name, long owner_id)
+{
+    if (conn == NULL || name == NULL || owner_id <= 0) {
+        return -1;
+    }
+
+    char owner_id_str[32];
+    snprintf(owner_id_str, sizeof(owner_id_str), "%ld", owner_id);
+
+    PGresult *result = NULL;
+
+    // Start transaction
+    if (db_execute(conn, "BEGIN;", 0, NULL, &result) == DB_EXECUTE_FAILED) {
+        return -1;
+    }
+    PQclear(result);
+
+    // Create group
+    const char *create_params[] = { name, owner_id_str };
+
+    if (db_execute(conn, QUERY_CREATE_GROUP, 2, create_params, &result) == DB_EXECUTE_FAILED) {
+        goto rollback;
+    }
+
+    if (PQntuples(result) == 0) {
+        PQclear(result);
+        goto rollback;
+    }
+
+    long group_id = atol(PQgetvalue(result, 0, 0));
+    PQclear(result);
+
+    // Generate directory path
+    char group_id_str[32];
+    char dir_path[256];
+
+    snprintf(group_id_str, sizeof(group_id_str), "%ld", group_id);
+    snprintf(dir_path, sizeof(dir_path), "root/%ld", group_id);
+
+    // Update directory path
+    const char *update_params[] = { dir_path, group_id_str };
+
+    if (db_execute(conn, QUERY_UPDATE_GROUP_DIR, 2, update_params, &result) == DB_EXECUTE_FAILED) {
+        goto rollback;
+    }
+    PQclear(result);
+
+    // Add owner as group member
+    const char *member_params[] = { owner_id_str, group_id_str };
+
+    if (db_execute(conn, QUERY_ADD_GROUP_OWNER, 2, member_params, &result) == DB_EXECUTE_FAILED) {
+        goto rollback;
+    }
+    PQclear(result);
+
+    // Commit transaction
+    if (db_execute(conn, "COMMIT;", 0, NULL, &result) == DB_EXECUTE_FAILED) {
+        return -1;
+    }
+    PQclear(result);
+
+    return (int)group_id;
+
+rollback:
+    db_execute(conn, "ROLLBACK;", 0, NULL, &result);
+    if (result != NULL) {
+        PQclear(result);
+    }
+
+    return -1;
+}
+
+void delete_group(PGconn *conn, long group_id)
+{
+    char group_id_str[32];
+    snprintf(group_id_str, sizeof(group_id_str), "%ld", group_id);
+
+    const char *params[] = { group_id_str };
+    PGresult *result = NULL;
+
+    if (db_execute(conn, QUERY_DELETE_GROUP, 1, params, &result) == DB_EXECUTE_FAILED) {
+        return;
+    }
+
+    PQclear(result);
+}
