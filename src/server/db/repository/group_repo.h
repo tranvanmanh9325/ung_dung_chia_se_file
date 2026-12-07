@@ -2,7 +2,6 @@
 #define GROUP_REPO_H
 
 #include <stdbool.h>
-#include "../db_types.h"
 #include "models.h"
 
 void get_all_group_members(PGconn *conn, long group_id, User **members);

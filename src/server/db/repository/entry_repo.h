@@ -2,7 +2,6 @@
 #define ENTRY_REPO_H
 
 #include <stdbool.h>
-#include "../db_types.h"
 #include "models.h"
 
 void get_entries_by_parent(PGconn *conn, long group_id, const char *parent_id, Entry **entries, int *count);

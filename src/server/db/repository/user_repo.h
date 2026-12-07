@@ -2,7 +2,6 @@
 #define USER_REPO_H
 
 #include <stdbool.h>
-#include "../db_types.h"
 #include "models.h"
 
 int user_repo_init(void);
