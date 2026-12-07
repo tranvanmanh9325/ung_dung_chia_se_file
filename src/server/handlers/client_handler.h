@@ -2,10 +2,9 @@
 #define CLIENT_HANDLER_H
 #include <libpq-fe.h>
 
-#include <libpq-fe.h>
-
-void handle_register(int client_fd, PGconn *conn, const char *username, const char *password);
-void handle_login(int client_fd, PGconn *conn, const char *username, const char *password);
+// Authentication
+void handle_register(int client_fd);
+void handle_login(int client_fd);
 void handle_logout(int client_fd);
 
 // Groups
