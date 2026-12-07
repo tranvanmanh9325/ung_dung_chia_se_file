@@ -5,6 +5,7 @@
 #include <libpq-fe.h>
 #include <string.h>
 #include "../util/server_utils.h"
+#include "../../common/constants.h"
 
 void handle_see_all_groups(int client_fd, PGconn* conn, void* response) {
 
@@ -50,6 +51,7 @@ void handle_see_all_groups(int client_fd, PGconn* conn, void* response) {
     // Construct response
     char* buffer = (char*)response;
 <<<<<<< HEAD
+<<<<<<< HEAD
 
     buffer += sprintf(buffer, "225 Group Listed\r\n");
 
@@ -59,26 +61,22 @@ void handle_see_all_groups(int client_fd, PGconn* conn, void* response) {
 =======
     size_t capacity = 65536;
     size_t offset = 0;
+=======
+>>>>>>> 81bc9f8 (Added query for creating new group)
 
-    int written = snprintf(
-        buffer + offset,
-        capacity - offset,
-        "225 Group Listed\r\n"
-    );
-
-    if (written < 0 || (size_t)written >= capacity - offset) {
-        free(groups);
-        return;
-    }
-
-    offset += (size_t)written;
+    buffer += sprintf(buffer, "225 Group Listed\r\n");
 
     for (int i = 0; i < count; i++) {
+<<<<<<< HEAD
 
         written = snprintf(
             buffer + offset,
             capacity - offset,
 >>>>>>> cc90612 (Group management initialize codebase)
+=======
+        buffer += sprintf(
+            buffer,
+>>>>>>> 81bc9f8 (Added query for creating new group)
             "ID: %ld\r\n"
             "Name: %s\r\n"
             "Dir: %s\r\n"
@@ -93,6 +91,7 @@ void handle_see_all_groups(int client_fd, PGconn* conn, void* response) {
             groups[i].created_at,
             groups[i].updated_at
         );
+<<<<<<< HEAD
 <<<<<<< HEAD
     }
 
@@ -199,33 +198,30 @@ void handle_create_group(int client_fd, PGconn *conn, const char *group_name)
         }
 
         offset += (size_t)written;
+=======
+>>>>>>> 81bc9f8 (Added query for creating new group)
     }
 
-    // Terminate the entire list
     if (count == 0) {
-        written = snprintf(
-            buffer + offset,
-            capacity - offset,
-            "\r\n"
-        );
-
-        if (written < 0 || (size_t)written >= capacity - offset) {
-            free(groups);
-            return;
-        }
-
-        offset += (size_t)written;
+        buffer += sprintf(buffer, "\r\n");
     }
 
     // Send response
-    if (!send_all(client_fd, buffer, offset)) {
+    if (!send_all(client_fd, response, (size_t)(buffer - (char*)response))) {
         log_write("ERROR", "Failed to send group list");
-        free(groups);
-        return;
     }
 
-    log_write("INFO", "Group list sent successfully");
-
     free(groups);
+<<<<<<< HEAD
 >>>>>>> cc90612 (Group management initialize codebase)
+=======
+}
+
+void handle_create_group(int client_fd, PGconn* conn, void* output) {
+
+    // Find the client's session
+    Session* session = get_session(client_fd);
+
+    
+>>>>>>> 81bc9f8 (Added query for creating new group)
 }
