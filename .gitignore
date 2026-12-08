@@ -11,3 +11,4 @@ storage/
 coverage/
 .DS_Store
 logs/
+.vscode/

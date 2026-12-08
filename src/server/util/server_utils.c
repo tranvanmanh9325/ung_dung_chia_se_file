@@ -1,201 +1,184 @@
-
-#include "server_utils.h"
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <errno.h>
-#include <time.h>
-
 #include <sys/socket.h>
-#include <netinet/in.h>
-#include <unistd.h>
+#include <arpa/inet.h>
+#include <pthread.h>
+#include <errno.h>
+#include "../../common/constants.h"
+#include "server_utils.h"
 
-// Head of the session linked list
-static Session* session_head = NULL;
+int start_server(int port, pthread_mutex_t* log_mutex) {
 
-int start_server(int port) {
-    int server_fd;
-    int opt = 1;
-    struct sockaddr_in address;
-
-    server_fd = socket(AF_INET, SOCK_STREAM, 0);
-
+    int server_fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (server_fd < 0) {
         perror("socket");
+        log_write("ERROR", "Failed to create a socket for the server", log_mutex);
         return -1;
     }
 
-    if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR,
-                   &opt, sizeof(opt)) < 0) {
-        perror("setsockopt SO_REUSEADDR");
-        close(server_fd);
-        return -1;
-    }
+    int opt = 1;
+    setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
-#ifdef SO_REUSEPORT
-    if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEPORT,
-                   &opt, sizeof(opt)) < 0) {
-        perror("setsockopt SO_REUSEPORT");
-        close(server_fd);
-        return -1;
-    }
-#endif
+    struct sockaddr_in addr;
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(port);
 
-    memset(&address, 0, sizeof(address));
-
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_ANY);
-    address.sin_port = htons(port);
-
-    if (bind(server_fd, (struct sockaddr*)&address,
-             sizeof(address)) < 0) {
+    if (bind(server_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         perror("bind");
-        close(server_fd);
+        log_write("ERROR", "Failed to bind address to server socket", log_mutex);
         return -1;
     }
 
-    if (listen(server_fd, 3) < 0) {
+    if (listen(server_fd, MAX_CONNECTIONS) < 0) {
         perror("listen");
-        close(server_fd);
+        log_write("ERROR", "Failed to setup socket for listening to incoming connections", log_mutex);
         return -1;
     }
 
+    log_write("SUCCESS", "Server started...", log_mutex);
+    printf("Server started on port %d....", port);
     return server_fd;
+
 }
 
-void add_session(Session* session) {
-    if (session == NULL) {
+
+void add_session(Session **head, int client_fd, pthread_mutex_t *session_mutex) {
+    Session *new_session = malloc(sizeof(Session));
+
+    if (new_session == NULL) {
+        perror("malloc");
         return;
     }
 
-    // Avoid adding the same client socket twice
-    if (get_session(session->client_fd) != NULL) {
-        return;
-    }
+    new_session->client_fd = client_fd;
+    new_session->user_id = -1;
+    new_session->logged_in = 0;
+    new_session->current_group_id = -1;
+    new_session->current_entry_id = 0;
+    new_session->current_dir[0] = '\0';
+    new_session->next = NULL;
 
-    session->next = session_head;
-    session_head = session;
+    pthread_mutex_lock(session_mutex);
+
+    new_session->next = *head;
+    *head = new_session;
+
+    pthread_mutex_unlock(session_mutex);
 }
 
 
-void remove_session(int client_fd) {
-    Session** current = &session_head;
+void remove_session(Session **head, int client_fd, pthread_mutex_t *session_mutex) {
+    pthread_mutex_lock(session_mutex);
 
-    while (*current != NULL) {
-        if ((*current)->client_fd == client_fd) {
-            Session* to_remove = *current;
-
-            *current = to_remove->next;
-
-            free(to_remove);
-            return;
-        }
-
-        current = &((*current)->next);
-    }
-}
-
-
-Session* get_session(int client_fd) {
-    Session* current = session_head;
+    Session *current = *head;
+    Session *previous = NULL;
 
     while (current != NULL) {
         if (current->client_fd == client_fd) {
+
+            if (previous == NULL) {
+                *head = current->next;
+            } else {
+                previous->next = current->next;
+            }
+
+            free(current);
+
+            pthread_mutex_unlock(session_mutex);
+            return;
+        }
+
+        previous = current;
+        current = current->next;
+    }
+
+    pthread_mutex_unlock(session_mutex);
+}
+
+
+Session* get_session(Session **head, int client_fd, pthread_mutex_t *session_mutex) {
+    pthread_mutex_lock(session_mutex);
+
+    Session *current = *head;
+
+    while (current != NULL) {
+        if (current->client_fd == client_fd) {
+            pthread_mutex_unlock(session_mutex);
             return current;
         }
 
         current = current->next;
     }
 
+    pthread_mutex_unlock(session_mutex);
+
     return NULL;
 }
 
-int send_all(int socket_fd, const void* data, size_t length) {
-    const char* ptr = (const char*)data;
+
+int send_all(int socket_fd, const void *data, size_t length) {
+    const char *ptr = (const char *)data;
     size_t total_sent = 0;
 
     while (total_sent < length) {
-        ssize_t sent = send(
-            socket_fd,
-            ptr + total_sent,
-            length - total_sent,
-            0
-        );
+        ssize_t sent = send(socket_fd, ptr + total_sent, length - total_sent, 0);
 
         if (sent < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-
-            return 0;
+            if (errno == EINTR) continue;
+            return -1;
         }
 
         if (sent == 0) {
-            return 0;
+            return -1;
         }
 
-        total_sent += (size_t)sent;
+        total_sent += sent;
     }
 
-    return 1;
+    return 0;
 }
 
-
-int recv_all(int socket_fd, void* buffer, size_t length) {
-    char* ptr = (char*)buffer;
+int recv_all(int socket_fd, void *buffer, size_t length) {
+    char *ptr = (char *)buffer;
     size_t total_received = 0;
 
     while (total_received < length) {
-        ssize_t received = recv(
-            socket_fd,
-            ptr + total_received,
-            length - total_received,
-            0
-        );
+        ssize_t received = recv(socket_fd, ptr + total_received, length - total_received, 0);
 
         if (received < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-
-            return 0;
+            if (errno == EINTR) continue;
+            return -1;
         }
 
         if (received == 0) {
-            return 0;
+            return -1;
         }
 
-        total_received += (size_t)received;
+        total_received += received;
     }
 
-    return 1;
+    return 0;
 }
 
-void log_write(const char* status, const char* message) {
-    time_t current_time = time(NULL);
-    struct tm* local_time = localtime(&current_time);
 
-    char timestamp[32];
+void log_write(const char* status, const char* message, pthread_mutex_t* log_mutex) {
 
-    if (local_time != NULL) {
-        strftime(
-            timestamp,
-            sizeof(timestamp),
-            "%Y-%m-%d %H:%M:%S",
-            local_time
-        );
-    } else {
-        snprintf(timestamp, sizeof(timestamp), "Unknown time");
+    pthread_mutex_lock(log_mutex);
+
+    FILE *file = fopen(LOG_FILE_PATH, "a");
+    if (file == NULL) {
+        perror("fopen");
+        pthread_mutex_unlock(log_mutex);
+        return;
     }
 
-    fprintf(
-        stderr,
-        "[%s] [%s] %s\n",
-        timestamp,
-        status != NULL ? status : "INFO",
-        message != NULL ? message : ""
-    );
+    char log[256];
+    snprintf(log, sizeof(log), "[%s] %s\n", status, message);
+    fprintf(file, "%s", log);
+    fclose(file);
 
-    fflush(stderr);
+    pthread_mutex_unlock(log_mutex);
+
 }

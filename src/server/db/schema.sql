@@ -24,6 +24,7 @@ CREATE TABLE groups (
 CREATE TABLE users_groups (
     user_id BIGINT NOT NULL,
     group_id BIGINT NOT NULL,
+    is_owner BOOLEAN NOT NULL,
 
     PRIMARY KEY (user_id, group_id),
 

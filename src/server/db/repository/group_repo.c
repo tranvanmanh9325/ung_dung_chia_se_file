@@ -7,24 +7,46 @@
 
 #include "../database.h"
 
-static const char * const QUERY_GET_ALL_GROUP_MEMBERS =
+static const char* QUERY_CREATE_GROUP =
+    "WITH new_group AS ( "
+    "    INSERT INTO groups (name, dir_path, owner_id) "
+    "    VALUES ($1, '', $2) "
+    "    RETURNING id, owner_id "
+    "), "
+    "updated_group AS ( "
+    "    UPDATE groups "
+    "    SET dir_path = 'root/' || id "
+    "    WHERE id = (SELECT id FROM new_group) "
+    "    RETURNING id "
+    ") "
+    "INSERT INTO users_groups (user_id, group_id, is_owner) "
+    "SELECT new_group.owner_id, updated_group.id, TRUE "
+    "FROM new_group, updated_group "
+    "RETURNING group_id;";
+
+static const char* QUERY_DELETE_GROUP =
+    "DELETE FROM groups "
+    "WHERE id = $1 AND owner_id = $2 "
+    "RETURNING id;";
+
+static const char* QUERY_GET_ALL_GROUP_MEMBERS =
     "SELECT id, name, last_login_at FROM users "
     "JOIN users_groups "
     "    ON users.id = users_groups.user_id "
     "WHERE users_groups.group_id = $1;";
 
-static const char * const QUERY_GET_ALL_GROUPS_OF_USER =
+static const char* QUERY_GET_ALL_GROUPS_OF_USER =
     "SELECT groups.* FROM groups "
     "JOIN users_groups "
     "    ON groups.id = users_groups.group_id "
     "WHERE users_groups.user_id = $1;";
 
-static const char * const QUERY_GET_ALL_PENDING_REQUESTS =
+static const char* QUERY_GET_ALL_PENDING_REQUESTS =
     "SELECT * FROM requests "
     "WHERE group_id = $1 "
     "    AND status = 'PENDING';";
 
-static const char * const QUERY_PROCESS_REQUEST =
+static const char* QUERY_PROCESS_REQUEST =
     "WITH processed AS ("
     "    UPDATE requests "
     "    SET status = $1 "
@@ -36,23 +58,89 @@ static const char * const QUERY_PROCESS_REQUEST =
     "WHERE $1 = 'ACCEPTED' "
     "RETURNING user_id;";
 
-static const char * const QUERY_REMOVE_USER_FROM_GROUP =
+static const char* QUERY_REMOVE_USER_FROM_GROUP =
     "DELETE FROM users_groups "
     "WHERE user_id = $1 AND group_id = $2 "
     "RETURNING user_id, group_id;";
 
-static const char * const QUERY_CHECK_GROUP_EXISTS =
+static const char* QUERY_CHECK_GROUP_EXISTS =
     "SELECT EXISTS (SELECT 1 FROM groups WHERE id = $1);";
 
-static const char * const QUERY_CHECK_GROUP_MEMBER =
+static const char* QUERY_CHECK_GROUP_MEMBER =
     "SELECT EXISTS ("
     "    SELECT 1 FROM users_groups WHERE group_id = $1 AND user_id = $2"
     ");";
 
-static const char * const QUERY_CHECK_GROUP_OWNER =
+static const char* QUERY_CHECK_GROUP_OWNER =
     "SELECT EXISTS ("
     "    SELECT 1 FROM groups WHERE id = $1 AND owner_id = $2"
     ");";
+
+long create_group(PGconn *conn, const char *group_name, long owner_id) {
+    char owner_id_str[32];
+
+    snprintf(owner_id_str, sizeof(owner_id_str), "%ld", owner_id);
+
+    const char *params[] = { group_name, owner_id_str };
+
+    PGresult *result = NULL;
+
+    if (db_execute(
+        conn,
+        QUERY_CREATE_GROUP,
+        2,
+        params,
+        &result
+    ) != DB_EXECUTE_SUCCESS) {
+        return -1;
+    }
+
+    // Check whether a group was actually created
+    if (PQntuples(result) == 0) {
+        PQclear(result);
+        return -1;
+    }
+
+    // Retrieve the new group's ID
+    int group_id = atoi(PQgetvalue(result, 0, 0));
+
+    PQclear(result);
+
+    return group_id;
+}
+
+void delete_group(PGconn *conn, long group_id, long owner_id) {
+    char group_id_str[32];
+    char owner_id_str[32];
+
+    snprintf(group_id_str, sizeof(group_id_str), "%ld", group_id);
+    snprintf(owner_id_str, sizeof(owner_id_str), "%ld", owner_id);
+
+    const char *params[] = {
+        group_id_str,
+        owner_id_str
+    };
+
+    PGresult *result = NULL;
+
+    if (db_execute(
+        conn,
+        QUERY_DELETE_GROUP,
+        2,
+        params,
+        &result
+    ) != DB_EXECUTE_SUCCESS) {
+        return;
+    }
+
+    if (PQntuples(result) == 0) {
+        // Group doesn't exist or user isn't the owner
+        PQclear(result);
+        return;
+    }
+
+    PQclear(result);
+}
 
 void get_all_group_members(PGconn *conn, long group_id, User **members)
 {

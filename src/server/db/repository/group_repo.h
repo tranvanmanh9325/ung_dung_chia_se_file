@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include "models.h"
 
+long create_group(PGconn *conn, const char* group_name, long owner_id); // Returns the new group's ID
+void delete_group(PGconn *conn, long group_id, long owner_id);
 void get_all_group_members(PGconn *conn, long group_id, User **members);
 void get_all_groups_of_user(PGconn *conn, long user_id, Group **groups);
 void get_all_pending_requests(PGconn *conn, long group_id, Request **requests);
