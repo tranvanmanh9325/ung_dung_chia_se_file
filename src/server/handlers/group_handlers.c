@@ -1,168 +1,143 @@
 #include "client_handler.h"
 #include "../util/server_utils.h"
 #include "../db/repository/group_repo.h"
+#include "../db/repository/request_repo.h"
+#include "../db/repository/invite_repo.h"
 #include "../db/repository/models.h"
 #include "../../common/constants.h"
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
+#include <stdbool.h>
 #include <libpq-fe.h>
 #include <pthread.h>
 #include <errno.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <ctype.h>
+#include <stdbool.h>
 
+// ================================
+// GROUP RELATED HANDLERS
+// ================================
 void handle_see_all_groups(
     int client_fd,
     Session** head,
     PGconn* conn,
     char* response,
-    pthread_mutex_t* session_mutex,
-    pthread_mutex_t* log_mutex
+    pthread_mutex_t* session_mutex
 ) {
     response[0] = '\0';
 
-    // Get user session
     Session* session = get_session(*head, client_fd, session_mutex);
 
     if (session == NULL) {
-        log_write("ERROR", "Session Not Found (500)", log_mutex);
         strcpy(response, "500 Server Error\r\n\r\n");
         return;
     }
 
     if (!session->logged_in) {
-        log_write("ERROR", "User not authenticated (515)", log_mutex);
         strcpy(response, "515 User Not Authenticated\r\n\r\n");
         return;
     }
 
     long user_id = session->user_id;
 
-    // Get groups
     Group* groups = NULL;
     int count = get_all_groups_of_user(conn, user_id, &groups);
 
     if (count < 0) {
-        log_write("ERROR", "Unknown Server Error (500)", log_mutex);
         strcpy(response, "500 Server Error\r\n\r\n");
         return;
     }
 
     if (count == 0) {
-        log_write("SUCCESS", "Group Listed (225)", log_mutex);
         strcpy(response, "225 Group Listed\r\n\r\n");
         free(groups);
         return;
     }
 
-    // Response header
     strcpy(response, "225 Group Listed\r\n");
 
-    // Append group information
     for (int i = 0; i < count; i++) {
         char group_block[512];
 
         snprintf(
             group_block,
             sizeof(group_block),
-            "ID: %ld\n"
-            "Name: %s\n"
-            "Directory: %s\n"
-            "Owner ID: %ld\n"
-            "Created At: %s\n"
-            "Updated At: %s\n"
-            "\r\n",
+            "%ld %s %ld %s\r\n",
             groups[i].id,
             groups[i].name,
-            groups[i].dir_path,
             groups[i].owner_id,
-            groups[i].created_at,
-            groups[i].updated_at
+            groups[i].created_at
         );
 
         strcat(response, group_block);
     }
 
-    // Final response terminator
+    // Terminate response with 2nd \r\n
     strcat(response, "\r\n");
 
     free(groups);
-
-    log_write("SUCCESS", "Group Listed (225)", log_mutex);
 }
 
 
 void handle_create_group(
     int client_fd,
     Session** head,
-    PGconn *conn,
-    const char *group_name,
+    PGconn* conn,
+    const char* group_name,
     char* response,
-    pthread_mutex_t* session_mutex,
-    pthread_mutex_t* log_mutex
+    pthread_mutex_t* session_mutex
 ) {
     response[0] = '\0';
 
-    // Get user session
     Session* session = get_session(*head, client_fd, session_mutex);
 
     if (session == NULL) {
-        log_write("ERROR", "Session Not Found (500)", log_mutex);
         strcpy(response, "500 Server Error\r\n\r\n");
         return;
     }
 
     if (!session->logged_in) {
-        log_write("ERROR", "User not authenticated (515)", log_mutex);
         strcpy(response, "515 User Not Authenticated\r\n\r\n");
         return;
     }
 
     long user_id = session->user_id;
 
-    // 2. Validate group name
     if (group_name == NULL || strlen(group_name) == 0) {
-        log_write("ERROR", "Group creation failed: missing group name", log_mutex);
         strcpy(response, "550 Group Name Missing\r\n\r\n");
         return;
     }
 
-    // 3. Execute SQL query
     long new_group_id = create_group(conn, group_name, user_id);
 
     if (new_group_id == -1) {
-        log_write("ERROR", "Group Creation Failed (500)", log_mutex);
         strcpy(response, "500 Server Error\r\n\r\n");
         return;
     }
 
-    // 4. Ensure the storage root directory exists
     struct stat st;
 
     if (stat(FILE_STORAGE_ROOT, &st) < 0) {
         if (errno != ENOENT || mkdir(FILE_STORAGE_ROOT, 0755) < 0) {
-            log_write("ERROR", "Failed to create storage root directory", log_mutex);
-
-            // Roll back the database record
             if (delete_group(conn, new_group_id, user_id) < 0) {
-                log_write("ERROR", "Failed to roll back group creation", log_mutex);
+                // Rollback failed.
             }
 
             strcpy(response, "500 Server Error\r\n\r\n");
             return;
         }
     } else if (!S_ISDIR(st.st_mode)) {
-        log_write("ERROR", "Storage root path is not a directory", log_mutex);
-
         if (delete_group(conn, new_group_id, user_id) < 0) {
-            log_write("ERROR", "Failed to roll back group creation", log_mutex);
+            // Rollback failed.
         }
 
         strcpy(response, "500 Server Error\r\n\r\n");
         return;
     }
 
-    // Create the group's directory using its ID
     char group_dir[512];
 
     int path_length = snprintf(
@@ -174,10 +149,8 @@ void handle_create_group(
     );
 
     if (path_length < 0 || (size_t)path_length >= sizeof(group_dir)) {
-        log_write("ERROR", "Group directory path is too long", log_mutex);
-
         if (delete_group(conn, new_group_id, user_id) < 0) {
-            log_write("ERROR", "Failed to roll back group creation", log_mutex);
+            // Rollback failed.
         }
 
         strcpy(response, "500 Server Error\r\n\r\n");
@@ -185,18 +158,14 @@ void handle_create_group(
     }
 
     if (mkdir(group_dir, 0755) < 0) {
-        log_write("ERROR", "Failed to create group directory", log_mutex);
-
-        // Roll back the database record
         if (delete_group(conn, new_group_id, user_id) < 0) {
-            log_write("ERROR", "Failed to roll back group creation", log_mutex);
+            // Rollback failed.
         }
 
         strcpy(response, "500 Server Error\r\n\r\n");
         return;
     }
 
-    // Build response
     strcpy(response, "220 Creation Successful\r\n");
 
     char response_body[64];
@@ -210,96 +179,76 @@ void handle_create_group(
 
     strcat(response, response_body);
     strcat(response, "\r\n");
-
-    log_write("SUCCESS", "Group Created Successfully (220)", log_mutex);
 }
 
 
-// Handle case user wants to leave group
 void handle_leave_group(
     int client_fd,
     Session** head,
     long group_id,
     PGconn* conn,
     char* response,
-    pthread_mutex_t* session_mutex,
-    pthread_mutex_t* log_mutex
+    pthread_mutex_t* session_mutex
 ) {
     response[0] = '\0';
 
-    // Check user session
     Session* session = get_session(*head, client_fd, session_mutex);
 
     if (session == NULL) {
-        log_write("ERROR", "Session Not Found (500)", log_mutex);
         strcpy(response, "500 Server Error\r\n\r\n");
         return;
     }
 
     if (!session->logged_in) {
-        log_write("ERROR", "User not authenticated (515)", log_mutex);
-        strcpy(response, "515 Group Access Denied\r\n\r\n");
+        strcpy(response, "515 User Not Authenticated\r\n\r\n");
         return;
     }
 
     long user_id = session->user_id;
 
-    // Check whether the group exists
     bool group_exists = false;
 
     if (check_group_exists(conn, group_id, &group_exists) < 0) {
-        log_write("ERROR", "Failed to check group existence (500)", log_mutex);
         strcpy(response, "500 Server Error\r\n\r\n");
         return;
     }
 
     if (!group_exists) {
-        log_write("ERROR", "Group Not Found (551)", log_mutex);
         strcpy(response, "551 Group Not Found\r\n\r\n");
         return;
     }
 
-    // Check whether the user is a member
     bool is_member = false;
 
     if (check_group_member(conn, group_id, user_id, &is_member) < 0) {
-        log_write("ERROR", "Failed to check group membership (500)", log_mutex);
         strcpy(response, "500 Server Error\r\n\r\n");
         return;
     }
 
     if (!is_member) {
-        log_write("ERROR", "Group Access Denied (515)", log_mutex);
-        strcpy(response, "515 Group Access Denied\r\n\r\n");
+        strcpy(response, "515 User Not Authenticated\r\n\r\n");
         return;
     }
 
-    // Check whether the user is the group owner
     bool is_owner = false;
 
     if (check_group_owner(conn, group_id, user_id, &is_owner) < 0) {
-        log_write("ERROR", "Failed to check group ownership (500)", log_mutex);
         strcpy(response, "500 Server Error\r\n\r\n");
         return;
     }
 
     if (is_owner) {
-        log_write("ERROR", "Cannot Leave Owned Group (520)", log_mutex);
         strcpy(response, "520 Cannot Leave Owned Group\r\n\r\n");
         return;
     }
 
-    // Remove user from group
     if (remove_user_from_group(conn, user_id, group_id) < 0) {
-        log_write("ERROR", "Failed to remove user from group (500)", log_mutex);
         strcpy(response, "500 Server Error\r\n\r\n");
         return;
     }
 
-    log_write("INFO", "Group Left (227)", log_mutex);
     strcpy(response, "227 Group Left\r\n\r\n");
 }
-
 
 
 void handle_list_all_members(
@@ -308,76 +257,62 @@ void handle_list_all_members(
     long group_id,
     PGconn* conn,
     char* response,
-    pthread_mutex_t* session_mutex,
-    pthread_mutex_t* log_mutex
+    pthread_mutex_t* session_mutex
 ) {
     response[0] = '\0';
 
-    // Check user session
     Session* session = get_session(*head, client_fd, session_mutex);
 
     if (session == NULL) {
-        log_write("ERROR", "Session Not Found (500)", log_mutex);
         strcpy(response, "500 Server Error\r\n\r\n");
         return;
     }
 
     if (!session->logged_in) {
-        log_write("ERROR", "User not authenticated (515)", log_mutex);
-        strcpy(response, "515 Group Access Denied\r\n\r\n");
+        strcpy(response, "515 User Not Authenticated\r\n\r\n");
         return;
     }
 
     long user_id = session->user_id;
 
-    // Check whether the group exists
     bool group_exists = false;
 
     if (check_group_exists(conn, group_id, &group_exists) < 0) {
-        log_write("ERROR", "Failed to check group existence (500)", log_mutex);
         strcpy(response, "500 Server Error\r\n\r\n");
         return;
     }
 
     if (!group_exists) {
-        log_write("ERROR", "Group Not Found (551)", log_mutex);
         strcpy(response, "551 Group Not Found\r\n\r\n");
         return;
     }
 
-    // Check whether the user is a group member
     bool is_member = false;
 
     if (check_group_member(conn, group_id, user_id, &is_member) < 0) {
-        log_write("ERROR", "Failed to check group membership (500)", log_mutex);
         strcpy(response, "500 Server Error\r\n\r\n");
         return;
     }
 
     if (!is_member) {
-        log_write("ERROR", "Group Access Denied (515)", log_mutex);
-        strcpy(response, "515 Group Access Denied\r\n\r\n");
+        strcpy(response, "515 User Not Authenticated\r\n\r\n");
         return;
     }
 
-    // Retrieve all group members
     User* members = NULL;
 
     if (get_all_group_members(conn, group_id, &members) < 0) {
-        log_write("ERROR", "Failed to retrieve group members (500)", log_mutex);
         strcpy(response, "500 Server Error\r\n\r\n");
         return;
     }
 
-    // Build response header
+    // Success
     strcpy(response, "230 Member Listed\r\n");
 
-    // Append each member to the response
     for (int i = 0; members[i].id != 0; i++) {
         bool is_owner = false;
 
         if (check_group_owner(conn, group_id, members[i].id, &is_owner) < 0) {
-            log_write("ERROR", "Failed to check member ownership (500)", log_mutex);
             free(members);
             strcpy(response, "500 Server Error\r\n\r\n");
             return;
@@ -388,16 +323,309 @@ void handle_list_all_members(
             "%ld %s %s\r\n",
             members[i].id,
             members[i].name,
-            is_owner ? "TRUE" : "FALSE"
+            is_owner ? "OWNER" : "MEMBER"
         );
     }
 
-    // End response body
     strcat(response, "\r\n");
 
     free(members);
-
-    log_write("INFO", "Member Listed (230)", log_mutex);
 }
 
 
+// ================================
+// REQUEST RELATED HANDLERS
+// ================================
+void handle_create_request(
+    int client_fd,
+    Session** head,
+    long group_id,
+    PGconn* conn,
+    char* response,
+    pthread_mutex_t* session_mutex
+) {
+    response[0] = '\0';
+
+    // Get the authenticated user's session.
+    Session* session = get_session(*head, client_fd, session_mutex);
+
+    if (session == NULL) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    if (!session->logged_in) {
+        strcpy(response, "515 User Not Authenticated\r\n\r\n");
+        return;
+    }
+
+    long user_id = session->user_id;
+
+    // Check whether the group exists.
+    bool group_exists = false;
+
+    if (check_group_exists(conn, group_id, &group_exists) < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    if (!group_exists) {
+        strcpy(response, "551 Group Not Found\r\n\r\n");
+        return;
+    }
+
+    // Check whether the user is already a member.
+    bool is_member = false;
+
+    if (check_group_member(conn, group_id, user_id, &is_member) < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    if (is_member) {
+        strcpy(response, "552 Group Already Joined\r\n\r\n");
+        return;
+    }
+
+    // Check whether a pending request already exists.
+    bool request_exists = false;
+
+    if (check_request_exists(conn, user_id, group_id, &request_exists) < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    if (request_exists) {
+        strcpy(response, "553 Group Request Existed\r\n\r\n");
+        return;
+    }
+
+    // Create the join request.
+    long request_id = create_request(conn, user_id, group_id);
+
+    if (request_id < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    strcpy(response, "221 Request Sent\r\n\r\n");
+}
+
+void handle_process_request(
+    int client_fd,
+    Session** head,
+    long request_id,
+    const char* action,
+    PGconn* conn,
+    char* response,
+    pthread_mutex_t* session_mutex
+) {
+    response[0] = '\0';
+
+    // Validate the action.
+    if (action == NULL ||
+        (strcmp(action, "ACCEPT") != 0 &&
+         strcmp(action, "REJECT") != 0)) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    // Get the authenticated user's session.
+    Session* session = get_session(head, client_fd, session_mutex);
+
+    if (session == NULL) {
+        strcpy(response, "451 Session Not Found\r\n\r\n");
+        return;
+    }
+
+    if (!session->logged_in) {
+        strcpy(response, "515 User Not Authenticated\r\n\r\n");
+        return;
+    }
+
+    long user_id = session->user_id;
+    long group_id = session->current_group_id;
+
+    // Check whether a group is currently selected.
+    if (group_id <= 0) {
+        strcpy(response, "515 Group Access Denied\r\n\r\n");
+        return;
+    }
+
+    // Check whether the request ID is valid.
+    if (request_id <= 0) {
+        strcpy(response, "517 Group Request Not Found\r\n\r\n");
+        return;
+    }
+
+    // Check whether the group exists.
+    bool group_exists = false;
+
+    if (check_group_exists(conn, group_id, &group_exists) < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    if (!group_exists) {
+        strcpy(response, "551 Group Not Found\r\n\r\n");
+        return;
+    }
+
+    // Check whether the current user is the group owner.
+    bool is_owner = false;
+
+    if (check_group_owner(conn, group_id, user_id, &is_owner) < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    if (!is_owner) {
+        strcpy(response, "516 Not Group Owner\r\n\r\n");
+        return;
+    }
+
+    // Process the request.
+    const char* status =
+        strcmp(action, "ACCEPT") == 0 ? "ACCEPTED" : "REJECTED";
+
+    int result = process_request(conn, request_id, group_id, status);
+
+    if (result == 1) {
+        strcpy(response, "517 Group Request Not Found\r\n\r\n");
+        return;
+    }
+
+    if (result < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    strcpy(response, "223 Request Processed\r\n\r\n");
+}
+
+// ================================
+// INVITE RELATED HANDLERS
+// ================================
+void handle_create_invite(
+    int client_fd,
+    Session** head,
+    long group_id,
+    long invitee_id,
+    PGconn* conn,
+    char* response,
+    pthread_mutex_t* session_mutex
+) {
+    response[0] = '\0';
+
+    // Get the authenticated user's session.
+    Session* session = get_session(head, client_fd, session_mutex);
+
+    if (session == NULL) {
+        strcpy(response, "451 Session Not Found\r\n\r\n");
+        return;
+    }
+
+    if (!session->logged_in) {
+        strcpy(response, "515 User Not Authenticated\r\n\r\n");
+        return;
+    }
+
+    long owner_id = session->user_id;
+
+    // Validate the group ID and invitee ID.
+    if (group_id <= 0 || invitee_id <= 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    // Check whether the group exists.
+    bool group_exists = false;
+
+    if (check_group_exists(conn, group_id, &group_exists) < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    if (!group_exists) {
+        strcpy(response, "551 Group Not Found\r\n\r\n");
+        return;
+    }
+
+    // Check whether the current user is the group owner.
+    bool is_owner = false;
+
+    if (check_group_owner(conn, group_id, owner_id, &is_owner) < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    if (!is_owner) {
+        strcpy(response, "516 Not Group Owner\r\n\r\n");
+        return;
+    }
+
+    // Prevent the user from inviting themselves.
+    if (owner_id == invitee_id) {
+        strcpy(response, "522 Cannot Invite Self\r\n\r\n");
+        return;
+    }
+
+    // Check whether the invitee exists.
+    bool user_exists = false;
+
+    if (check_user_exists(conn, invitee_id, &user_exists) < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    if (!user_exists) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    // Check whether the invitee is already a group member.
+    bool is_member = false;
+
+    if (check_group_member(conn, group_id, invitee_id, &is_member) < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    if (is_member) {
+        strcpy(response, "552 Group Already Joined\r\n\r\n");
+        return;
+    }
+
+    // Check whether a pending invitation already exists.
+    int invite_exists = check_invite_exists(
+        conn,
+        owner_id,
+        group_id,
+        invitee_id
+    );
+
+    if (invite_exists < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    if (invite_exists) {
+        strcpy(response, "554 Group Invite Existed\r\n\r\n");
+        return;
+    }
+
+    // Create the invitation.
+    long invite_id = create_invite(
+        conn,
+        owner_id,
+        group_id,
+        invitee_id
+    );
+
+    if (invite_id < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    strcpy(response, "222 Invite Sent\r\n\r\n");
+}
