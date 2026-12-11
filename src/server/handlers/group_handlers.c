@@ -44,16 +44,11 @@ void handle_see_all_groups(
     long user_id = session->user_id;
 
     Group* groups = NULL;
-    int count = get_all_groups_of_user(conn, user_id, &groups);
+    int count = 0;
+    int result = get_all_groups_of_user(conn, user_id, &groups, &count);
 
-    if (count < 0) {
+    if (result < 0) {
         strcpy(response, "500 Server Error\r\n\r\n");
-        return;
-    }
-
-    if (count == 0) {
-        strcpy(response, "225 Group Listed\r\n\r\n");
-        free(groups);
         return;
     }
 
@@ -65,7 +60,7 @@ void handle_see_all_groups(
         snprintf(
             group_block,
             sizeof(group_block),
-            "%ld %s %ld %s\r\n",
+            "%ld|%s|%ld|%s\r\n",
             groups[i].id,
             groups[i].name,
             groups[i].owner_id,
@@ -179,6 +174,56 @@ void handle_create_group(
 
     strcat(response, response_body);
     strcat(response, "\r\n");
+}
+
+void handle_search_group(
+    int client_fd,
+    Session** head,
+    PGconn* conn,
+    const char* keyword,
+    char* response,
+    pthread_mutex_t* session_mutex
+) {
+    response[0] = '\0';
+
+    Session* session = get_session(head, client_fd, session_mutex);
+
+    if (session == NULL) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    if (!session->logged_in) {
+        strcpy(response, "515 User Not Authenticated\r\n\r\n");
+        return;
+    }
+
+    Group* groups = NULL;
+    int count = 0;
+
+    if (search_groups(conn, keyword, &groups, &count) != 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    char* ptr = response;
+
+    ptr += sprintf(ptr, "229 Search Success\r\n");
+
+    for (int i = 0; i < count; i++) {
+        ptr += sprintf(
+            ptr,
+            "%ld|%s|%ld|%s\r\n",
+            groups[i].id,
+            groups[i].name,
+            groups[i].owner_id,
+            groups[i].created_at
+        );
+    }
+
+    sprintf(ptr, "\r\n");
+
+    free(groups);
 }
 
 
@@ -300,8 +345,9 @@ void handle_list_all_members(
     }
 
     User* members = NULL;
+    int count = 0;
 
-    if (get_all_group_members(conn, group_id, &members) < 0) {
+    if (get_all_group_members(conn, group_id, &members, &count) < 0) {
         strcpy(response, "500 Server Error\r\n\r\n");
         return;
     }

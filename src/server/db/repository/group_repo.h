@@ -9,19 +9,20 @@
 /* Group operations */
 
 long create_group(
-    PGconn *conn,
-    const char *group_name,
+    PGconn* conn,
+    const char* group_name,
     long owner_id
 );
 
 int search_groups(
-    PGconn *conn,
-    const char *keyword,
-    Group **groups
+    PGconn* conn,
+    const char* keyword,
+    Group** groups,
+    int* count
 );
 
 int delete_group(
-    PGconn *conn,
+    PGconn* conn,
     long group_id,
     long owner_id
 );
@@ -29,19 +30,21 @@ int delete_group(
 /* Group membership operations */
 
 int get_all_group_members(
-    PGconn *conn,
+    PGconn* conn,
     long group_id,
-    User **members
+    User** members,
+    int* count
 );
 
 int get_all_groups_of_user(
-    PGconn *conn,
+    PGconn* conn,
     long user_id,
-    Group **groups
+    Group** groups,
+    int* count
 );
 
 int remove_user_from_group(
-    PGconn *conn,
+    PGconn* conn,
     long user_id,
     long group_id
 );
@@ -49,23 +52,23 @@ int remove_user_from_group(
 /* Group authorization checks */
 
 int check_group_exists(
-    PGconn *conn,
+    PGconn* conn,
     long group_id,
-    bool *exists
+    bool* exists
 );
 
 int check_group_member(
     PGconn *conn,
     long group_id,
     long user_id,
-    bool *is_member
+    bool* is_member
 );
 
 int check_group_owner(
     PGconn *conn,
     long group_id,
     long user_id,
-    bool *is_owner
+    bool* is_owner
 );
 
 #endif /* GROUP_REPO_H */

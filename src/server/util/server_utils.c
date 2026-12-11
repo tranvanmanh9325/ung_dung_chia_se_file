@@ -162,6 +162,56 @@ int recv_all(int socket_fd, void *buffer, size_t length) {
     return 0;
 }
 
+int recv_until_delimiter(
+    int socket_fd,
+    char* buffer,
+    size_t capacity,
+    const char *delimiter
+) {
+    if (buffer == NULL || delimiter == NULL || capacity < 2)
+        return -1;
+
+    char *ptr = (char *)buffer;
+    size_t total_received = 0;
+    size_t delimiter_length = strlen(delimiter);
+
+    if (delimiter_length == 0 || delimiter_length >= capacity)
+        return -1;
+
+    while (total_received < capacity - 1) {
+        ssize_t received = recv(
+            socket_fd,
+            ptr + total_received,
+            1,
+            0
+        );
+
+        if (received < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+
+        if (received == 0)
+            return -1;
+
+        total_received++;
+
+        if (total_received >= delimiter_length &&
+            memcmp(ptr + total_received - delimiter_length,
+                delimiter, delimiter_length) == 0) {
+
+            total_received -= delimiter_length;
+            ptr[total_received] = '\0';
+
+            return 0;
+        }
+    }
+
+    ptr[total_received] = '\0';
+    return -1;
+}
+
 
 void log_write(const char* status, const char* message, pthread_mutex_t* log_mutex) {
 

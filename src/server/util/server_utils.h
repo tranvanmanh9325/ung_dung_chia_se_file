@@ -25,6 +25,7 @@ Session* get_session(Session** head, int client_fd, pthread_mutex_t* session_mut
 // Data transfer
 int send_all(int socket_fd, const void* data, size_t length);
 int recv_all(int socket_fd, void* buffer, size_t length);
+int recv_until_delimiter(int socket_fd, char* buffer, size_t capacity, const char* delimiter);
 
 // Logging
 void log_write(const char* status, const char* message, pthread_mutex_t* log_mutex);

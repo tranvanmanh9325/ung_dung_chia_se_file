@@ -28,6 +28,15 @@ void handle_create_group(
     pthread_mutex_t* session_mutex
 );
 
+void handle_search_group(
+    int client_fd,
+    Session** head,
+    PGconn* conn,
+    const char* keyword,
+    char* response,
+    pthread_mutex_t* session_mutex
+);
+
 void handle_leave_group(
     int client_fd,
     Session** head,
@@ -104,5 +113,9 @@ void handle_move_directory(int client_fd);
 void handle_rename_file(int client_fd);
 void handle_copy_file(int client_fd);
 void handle_move_file(int client_fd);
+
+
+// Overall handle_client for request processing
+void* handle_client(void* arg);
 
 #endif
