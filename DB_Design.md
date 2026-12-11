@@ -34,12 +34,13 @@ CREATE TABLE groups (
 
 ### 1.3. `users_groups`
 
-Bảng liên kết Many-to-Many giữa `users` và `groups`. Khi tạo nhóm, trưởng nhóm cũng phải được thêm vào bảng này.
+Bảng liên kết Many-to-Many giữa `users` và `groups`. Khi tạo nhóm, trưởng nhóm cũng phải được thêm vào bảng này với cột `is_owner` được đánh dấu là `TRUE`.
 
 ```sql
 CREATE TABLE users_groups (
     user_id BIGINT NOT NULL,
     group_id BIGINT NOT NULL,
+    is_owner BOOLEAN NOT NULL
     PRIMARY KEY (user_id, group_id),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE

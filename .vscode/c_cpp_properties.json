@@ -1,20 +1,17 @@
-
 {
     "configurations": [
         {
-            "name": "Mac",
+            "name": "WSL",
             "includePath": [
                 "${workspaceFolder}/**",
-                "/usr/local/opt/libpq/include",
-                "/opt/local/include"
+                "/usr/include/postgresql",
+                "/usr/local/include",
+                "/usr/include"
             ],
-            "compilerPath": "/usr/bin/clang++",
-            "macFrameworkPath": [
-                "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/System/Library/Frameworks"
-            ],
+            "compilerPath": "/usr/bin/gcc",
             "cStandard": "c17",
             "cppStandard": "c++17",
-            "intelliSenseMode": "macos-clang-x64"
+            "intelliSenseMode": "linux-gcc-x64"
         }
     ],
     "version": 4

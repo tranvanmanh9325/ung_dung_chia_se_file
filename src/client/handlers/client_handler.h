@@ -1,39 +1,32 @@
 #ifndef CLIENT_HANDLER_H
 #define CLIENT_HANDLER_H
 
-/* Authentication */
-void handle_register(void);
-void handle_login(void);
-void handle_logout(void);
+void handle_register(int server_fd, const char *username, const char *password);
+void handle_login(int server_fd, const char *username, const char *password);
+void handle_logout(int server_fd);
 
-/* Group management */
-void handle_see_all_groups(void);
-void handle_create_group(void);
-void handle_leave_group(void);
+void handle_see_all_groups(int server_fd, void *output);
+void handle_create_group(int server_fd);
+void handle_leave_group(int server_fd);
 
-/* Group join requests */
-void handle_accept_join_group(void);
-void handle_request_join_group(void);
-void handle_deny_join_group(void);
+void handle_accept_join_group(int server_fd);
+void handle_request_join_group(int server_fd);
+void handle_deny_join_group(int server_fd);
 
-/* File and directory management */
-void handle_upload_file(void);
-void handle_create_directory(void);
-void handle_see_directory(void);
-void handle_change_directory(void);
-void handle_download_file(void);
-void handle_delete_file(void);
+void handle_upload_file(int server_fd);
+void handle_create_directory(int server_fd);
+void handle_see_directory(int server_fd, void *output);
+void handle_change_directory(int server_fd);
+void handle_download_file(int server_fd);
+void handle_delete_file(int server_fd);
 
-/* Directory operations */
-void handle_rename_directory(void);
-void handle_delete_directory(void);
-void handle_copy_directory(void);
-void handle_move_directory(void);
+void handle_rename_directory(int server_fd);
+void handle_delete_directory(int server_fd);
+void handle_copy_directory(int server_fd);
+void handle_move_directory(int server_fd);
 
-/* File operations */
-void handle_rename_file(void);
-void handle_delete_file(void);
-void handle_copy_file(void);
-void handle_move_file(void);
+void handle_rename_file(int server_fd);
+void handle_copy_file(int server_fd);
+void handle_move_file(int server_fd);
 
 #endif
