@@ -71,7 +71,4 @@ int check_group_owner(
     bool* is_owner
 );
 
-int create_group(PGconn *conn, const char *name, long owner_id);
-void delete_group(PGconn *conn, long group_id);
-
 #endif /* GROUP_REPO_H */
