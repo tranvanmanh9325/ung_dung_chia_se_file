@@ -16,13 +16,15 @@ long create_invite(
 int get_all_pending_invites(
     PGconn *conn,
     long user_id,
-    Invite **invites
+    Invite **invites,
+    int* count
 );
 
 int process_invite(
-    PGconn *conn,
-    long invite_id,
-    const char *action
+    PGconn* conn,
+    long group_id,
+    long user_id,
+    const char* action
 );
 
 /* Invitation authorization checks */

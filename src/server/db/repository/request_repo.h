@@ -21,10 +21,10 @@ int get_all_pending_requests(
 );
 
 int process_request(
-    PGconn *conn,
-    long request_id,
+    PGconn* conn,
     long group_id,
-    const char *action
+    long user_id,
+    const char* action
 );
 
 /* Request authorization checks */

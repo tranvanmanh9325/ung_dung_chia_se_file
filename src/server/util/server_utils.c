@@ -8,12 +8,11 @@
 #include "../../common/constants.h"
 #include "server_utils.h"
 
-int start_server(int port, pthread_mutex_t* log_mutex) {
+int start_server(int port) {
 
     int server_fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (server_fd < 0) {
         perror("socket");
-        log_write("ERROR", "Failed to create a socket for the server", log_mutex);
         return -1;
     }
 
@@ -27,17 +26,14 @@ int start_server(int port, pthread_mutex_t* log_mutex) {
 
     if (bind(server_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         perror("bind");
-        log_write("ERROR", "Failed to bind address to server socket", log_mutex);
         return -1;
     }
 
     if (listen(server_fd, MAX_CONNECTIONS) < 0) {
         perror("listen");
-        log_write("ERROR", "Failed to setup socket for listening to incoming connections", log_mutex);
         return -1;
     }
 
-    log_write("SUCCESS", "Server started...", log_mutex);
     printf("Server started on port %d....", port);
     return server_fd;
 

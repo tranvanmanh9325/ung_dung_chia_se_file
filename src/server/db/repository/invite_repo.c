@@ -27,7 +27,8 @@ static const char* QUERY_PROCESS_INVITE =
     "WITH processed AS ( "
     "    UPDATE invites "
     "    SET status = $1 "
-    "    WHERE id = $2 "
+    "    WHERE group_id = $2 "
+    "      AND invitee_id = $3 "
     "      AND status = 'PENDING' "
     "    RETURNING group_id, invitee_id "
     "), "
@@ -100,69 +101,92 @@ long create_invite(
  * GET ALL PENDING INVITES
  * ============================================================ */
 
-int get_all_pending_invites(PGconn *conn, long user_id, Invite **invites)
-{
-    if (conn == NULL || user_id <= 0 || invites == NULL) {
+int get_all_pending_invites(
+    PGconn* conn,
+    long user_id,
+    Invite** invites,
+    int* count
+) {
+    if (conn == NULL || user_id <= 0 || invites == NULL || count == NULL) {
         return -1;
     }
 
     *invites = NULL;
+    *count = 0;
 
     char user_id_str[32];
     snprintf(user_id_str, sizeof(user_id_str), "%ld", user_id);
 
-    const char *params[] = { user_id_str };
-    PGresult *result = NULL;
+    const char* params[] = { user_id_str };
+    PGresult* result = NULL;
 
-    if (db_execute(conn, QUERY_GET_ALL_PENDING_INVITES, 1, params, &result)
-        != DB_EXECUTE_SUCCESS) {
+    if (db_execute(
+        conn,
+        QUERY_GET_ALL_PENDING_INVITES,
+        1,
+        params,
+        &result
+    ) != DB_EXECUTE_SUCCESS) {
         return -1;
     }
 
-    int count = PQntuples(result);
+    *count = PQntuples(result);
 
-    if (count == 0) {
+    if (*count == 0) {
         PQclear(result);
         return 0;
     }
 
-    Invite *invite_list = calloc((size_t)count, sizeof(Invite));
+    Invite* invite_list = calloc((size_t)*count, sizeof(Invite));
 
     if (invite_list == NULL) {
         PQclear(result);
+        *count = 0;
         return -1;
     }
 
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; i < *count; i++) {
         invite_list[i].id = strtol(PQgetvalue(result, i, 0), NULL, 10);
         invite_list[i].group_id = strtol(PQgetvalue(result, i, 1), NULL, 10);
         invite_list[i].owner_id = strtol(PQgetvalue(result, i, 2), NULL, 10);
         invite_list[i].invitee_id = strtol(PQgetvalue(result, i, 3), NULL, 10);
 
-        snprintf(invite_list[i].status, sizeof(invite_list[i].status),
-                 "%s", PQgetvalue(result, i, 4));
+        snprintf(
+            invite_list[i].status,
+            sizeof(invite_list[i].status),
+            "%s",
+            PQgetvalue(result, i, 4)
+        );
 
-        snprintf(invite_list[i].created_at, sizeof(invite_list[i].created_at),
-                 "%s", PQgetvalue(result, i, 5));
+        snprintf(
+            invite_list[i].created_at,
+            sizeof(invite_list[i].created_at),
+            "%s",
+            PQgetvalue(result, i, 5)
+        );
     }
 
     PQclear(result);
     *invites = invite_list;
 
-    return count;
+    return 0;
 }
 
 /* ============================================================
  * PROCESS INVITE
  * ============================================================ */
 
-int process_invite(PGconn *conn, long invite_id, const char *action)
-{
-    if (conn == NULL || invite_id <= 0 || action == NULL) {
+int process_invite(
+    PGconn* conn,
+    long group_id,
+    long user_id,
+    const char* action
+) {
+    if (conn == NULL || group_id <= 0 || user_id <= 0 || action == NULL) {
         return -1;
     }
 
-    const char *status;
+    const char* status;
 
     if (strcmp(action, "ACCEPT") == 0) {
         status = "ACCEPTED";
@@ -172,17 +196,21 @@ int process_invite(PGconn *conn, long invite_id, const char *action)
         return -1;
     }
 
-    char invite_id_str[32];
-    snprintf(invite_id_str, sizeof(invite_id_str), "%ld", invite_id);
+    char group_id_str[32];
+    char user_id_str[32];
 
-    const char *params[] = {
+    snprintf(group_id_str, sizeof(group_id_str), "%ld", group_id);
+    snprintf(user_id_str, sizeof(user_id_str), "%ld", user_id);
+
+    const char* params[] = {
         status,
-        invite_id_str
+        group_id_str,
+        user_id_str
     };
 
-    PGresult *result = NULL;
+    PGresult* result = NULL;
 
-    if (db_execute(conn, QUERY_PROCESS_INVITE, 2, params, &result)
+    if (db_execute(conn, QUERY_PROCESS_INVITE, 3, params, &result)
         != DB_EXECUTE_SUCCESS) {
         return -1;
     }

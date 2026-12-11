@@ -68,7 +68,8 @@ void handle_create_request(
 void handle_process_request(
     int client_fd,
     Session** head,
-    long request_id,
+    long group_id,
+    long requester_id,
     const char* action,
     PGconn* conn,
     char* response,
@@ -86,10 +87,19 @@ void handle_create_invite(
     pthread_mutex_t* session_mutex
 );
 
+void handle_list_invites(
+    int client_fd,
+    Session** head,
+    PGconn* conn,
+    char* response,
+    pthread_mutex_t* session_mutex
+);
+
 void handle_process_invite(
     int client_fd,
     Session** head,
-    long invite_id,
+    long group_id,
+    const char* action,
     PGconn* conn,
     char* response,
     pthread_mutex_t* session_mutex

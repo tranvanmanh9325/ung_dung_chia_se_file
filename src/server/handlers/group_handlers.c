@@ -460,7 +460,8 @@ void handle_create_request(
 void handle_process_request(
     int client_fd,
     Session** head,
-    long request_id,
+    long group_id,
+    long requester_id,
     const char* action,
     PGconn* conn,
     char* response,
@@ -489,17 +490,17 @@ void handle_process_request(
         return;
     }
 
-    long user_id = session->user_id;
-    long group_id = session->current_group_id;
+    long owner_id = session->user_id;
 
     // Check whether a group is currently selected.
-    if (group_id <= 0) {
+    if (session->current_group_id <= 0 ||
+        session->current_group_id != group_id) {
         strcpy(response, "515 Group Access Denied\r\n\r\n");
         return;
     }
 
-    // Check whether the request ID is valid.
-    if (request_id <= 0) {
+    // Validate the requester ID.
+    if (requester_id <= 0) {
         strcpy(response, "517 Group Request Not Found\r\n\r\n");
         return;
     }
@@ -520,7 +521,7 @@ void handle_process_request(
     // Check whether the current user is the group owner.
     bool is_owner = false;
 
-    if (check_group_owner(conn, group_id, user_id, &is_owner) < 0) {
+    if (check_group_owner(conn, group_id, owner_id, &is_owner) < 0) {
         strcpy(response, "500 Server Error\r\n\r\n");
         return;
     }
@@ -530,11 +531,13 @@ void handle_process_request(
         return;
     }
 
-    // Process the request.
-    const char* status =
-        strcmp(action, "ACCEPT") == 0 ? "ACCEPTED" : "REJECTED";
-
-    int result = process_request(conn, request_id, group_id, status);
+    // Process the request using the group ID and requester ID.
+    int result = process_request(
+        conn,
+        group_id,
+        requester_id,
+        action
+    );
 
     if (result == 1) {
         strcpy(response, "517 Group Request Not Found\r\n\r\n");
@@ -674,4 +677,138 @@ void handle_create_invite(
     }
 
     strcpy(response, "222 Invite Sent\r\n\r\n");
+}
+
+
+void handle_list_invites(
+    int client_fd,
+    Session** head,
+    PGconn* conn,
+    char* response,
+    pthread_mutex_t* session_mutex
+) {
+    response[0] = '\0';
+
+    // Get the authenticated user's session.
+    Session* session = get_session(head, client_fd, session_mutex);
+
+    if (session == NULL) {
+        strcpy(response, "451 Session Not Found\r\n\r\n");
+        return;
+    }
+
+    if (!session->logged_in) {
+        strcpy(response, "515 User Not Authenticated\r\n\r\n");
+        return;
+    }
+
+    long user_id = session->user_id;
+
+    // Retrieve all pending invitations.
+    Invite* invites = NULL;
+    int count = 0;
+
+    if (get_all_pending_invites(conn, user_id, &invites, &count) < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    // Set the response header.
+    strcpy(response, "232 Invite Listed\r\n");
+
+    // Append invitation information.
+    size_t offset = strlen(response);
+
+    for (int i = 0; i < count; i++) {
+        char line[256];
+
+        sprintf(
+            line,
+            "%ld|%ld|%ld|%s\r\n",
+            invites[i].id,
+            invites[i].group_id,
+            invites[i].owner_id,
+            invites[i].created_at
+        );
+
+        strcat(response, line);
+    }
+
+    strcat(response, "\r\n");
+    free(invites);
+
+    // Terminate the response.
+    strcpy(response + offset, "\r\n");
+
+    free(invites);
+}
+
+
+void handle_process_invite(
+    int client_fd,
+    Session** head,
+    long group_id,
+    const char* action,
+    PGconn* conn,
+    char* response,
+    pthread_mutex_t* session_mutex
+) {
+    response[0] = '\0';
+
+    // Validate the action.
+    if (action == NULL ||
+        (strcmp(action, "ACCEPT") != 0 &&
+         strcmp(action, "REJECT") != 0)) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    // Get the authenticated user's session.
+    Session* session = get_session(head, client_fd, session_mutex);
+
+    if (session == NULL) {
+        strcpy(response, "451 Session Not Found\r\n\r\n");
+        return;
+    }
+
+    if (!session->logged_in) {
+        strcpy(response, "515 User Not Authenticated\r\n\r\n");
+        return;
+    }
+
+    long user_id = session->user_id;
+
+    // Validate the group ID.
+    if (group_id <= 0) {
+        strcpy(response, "517 Group Invite Not Found\r\n\r\n");
+        return;
+    }
+
+    // Check whether the group exists.
+    bool group_exists = false;
+
+    if (check_group_exists(conn, group_id, &group_exists) < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        return;
+    }
+
+    if (!group_exists) {
+        strcpy(response, "551 Group Not Found\r\n\r\n");
+        return;
+    }
+
+    // Process the invitation.
+    int result = process_invite(
+        conn,
+        group_id,
+        user_id,
+        action
+    );
+
+    if (result < 0) {
+        strcpy(response, "518 Group Invite Not Found\r\n\r\n");
+        return;
+    }
+
+    strcpy(response, "224 Invite Processed\r\n\r\n");
 }
