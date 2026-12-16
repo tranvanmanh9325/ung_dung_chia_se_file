@@ -6,6 +6,8 @@
 #include <pthread.h>
 #include <libpq-fe.h>
 
+#define PORT 8001
+
 extern Session* head;
 
 extern pthread_mutex_t session_mutex;

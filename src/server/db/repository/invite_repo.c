@@ -212,18 +212,18 @@ int process_invite(
 
     if (db_execute(conn, QUERY_PROCESS_INVITE, 3, params, &result)
         != DB_EXECUTE_SUCCESS) {
-        return -1;
+        return -2;
     }
 
     if (PQntuples(result) != 1) {
         PQclear(result);
-        return -1;
+        return -2;
     }
 
     bool processed = (strcmp(PQgetvalue(result, 0, 0), "t") == 0);
     PQclear(result);
 
-    return processed ? 0 : -1;
+    return processed ? 0 : 1;
 }
 
 /* ============================================================

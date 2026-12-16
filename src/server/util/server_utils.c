@@ -3,6 +3,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <arpa/inet.h>
+#include <unistd.h>
 #include <pthread.h>
 #include <errno.h>
 #include "../../common/constants.h"
@@ -17,20 +18,26 @@ int start_server(int port) {
     }
 
     int opt = 1;
-    setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {
+        perror("setsockopt");
+        close(server_fd);
+        return -1;
+    }
 
-    struct sockaddr_in addr;
+    struct sockaddr_in addr = {0};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = INADDR_ANY;
     addr.sin_port = htons(port);
 
     if (bind(server_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         perror("bind");
+        close(server_fd);
         return -1;
     }
 
     if (listen(server_fd, MAX_CONNECTIONS) < 0) {
         perror("listen");
+        close(server_fd);
         return -1;
     }
 
@@ -40,12 +47,12 @@ int start_server(int port) {
 }
 
 
-void add_session(Session **head, int client_fd, pthread_mutex_t *session_mutex) {
+int add_session(Session **head, int client_fd, pthread_mutex_t *session_mutex) {
     Session *new_session = malloc(sizeof(Session));
 
     if (new_session == NULL) {
         perror("malloc");
-        return;
+        return -1;
     }
 
     new_session->client_fd = client_fd;
@@ -62,6 +69,7 @@ void add_session(Session **head, int client_fd, pthread_mutex_t *session_mutex) 
     *head = new_session;
 
     pthread_mutex_unlock(session_mutex);
+    return 0;
 }
 
 
@@ -158,7 +166,83 @@ int recv_all(int socket_fd, void *buffer, size_t length) {
     return 0;
 }
 
-int recv_until_delimiter(
+/* Transfer exactly `size` bytes; the caller is responsible for framing the
+ * size before invoking these helpers. */
+int send_file(int socket_fd, const char *filepath, size_t size) {
+    if (filepath == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    FILE *file = fopen(filepath, "rb");
+    if (file == NULL) {
+        return -1;
+    }
+
+    unsigned char buffer[BUFFER_SIZE * 4];
+    size_t remaining = size;
+    int result = 0;
+
+    while (remaining > 0) {
+        size_t chunk_size = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+        size_t bytes_read = fread(buffer, 1, chunk_size, file);
+        if (bytes_read != chunk_size) {
+            if (ferror(file) == 0) {
+                errno = EIO; /* The file ended before the requested size. */
+            }
+            result = -1;
+            break;
+        }
+
+        if (send_all(socket_fd, buffer, bytes_read) < 0) {
+            result = -1;
+            break;
+        }
+        remaining -= bytes_read;
+    }
+
+    if (fclose(file) != 0) {
+        result = -1;
+    }
+    return result;
+}
+
+int recv_file(int socket_fd, const char *filepath, size_t size) {
+    if (filepath == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    FILE *file = fopen(filepath, "wb");
+    if (file == NULL) {
+        return -1;
+    }
+
+    unsigned char buffer[BUFFER_SIZE * 4];
+    size_t remaining = size;
+    int result = 0;
+
+    while (remaining > 0) {
+        size_t chunk_size = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+        if (recv_all(socket_fd, buffer, chunk_size) < 0) {
+            result = -1;
+            break;
+        }
+
+        if (fwrite(buffer, 1, chunk_size, file) != chunk_size) {
+            result = -1;
+            break;
+        }
+        remaining -= chunk_size;
+    }
+
+    if (fclose(file) != 0) {
+        result = -1;
+    }
+    return result;
+}
+
+int recv_until_terminator(
     int socket_fd,
     char* buffer,
     size_t capacity,
@@ -206,25 +290,4 @@ int recv_until_delimiter(
 
     ptr[total_received] = '\0';
     return -1;
-}
-
-
-void log_write(const char* status, const char* message, pthread_mutex_t* log_mutex) {
-
-    pthread_mutex_lock(log_mutex);
-
-    FILE *file = fopen(LOG_FILE_PATH, "a");
-    if (file == NULL) {
-        perror("fopen");
-        pthread_mutex_unlock(log_mutex);
-        return;
-    }
-
-    char log[256];
-    snprintf(log, sizeof(log), "[%s] %s\n", status, message);
-    fprintf(file, "%s", log);
-    fclose(file);
-
-    pthread_mutex_unlock(log_mutex);
-
 }

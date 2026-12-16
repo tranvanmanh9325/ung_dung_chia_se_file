@@ -114,6 +114,7 @@ Các ID trong command được biểu diễn bằng số nguyên dương tương
 | `226` | `Group Information Retrieved` | Lấy thông tin nhóm thành công. |
 | `227` | `Group Left` | Rời nhóm thành công. |
 | `228` | `Member Removed` | Xóa thành viên khỏi nhóm thành công. |
+| `229` | `Search Success` | Tìm kiếm nhóm thành công. |
 | `550` | `Group Name Missing` | Chưa cung cấp tên nhóm. |
 | `551` | `Group Not Found` | Không tìm thấy nhóm. |
 | `552` | `Group Already Joined` | Người dùng đã là thành viên của nhóm. |
@@ -288,6 +289,7 @@ GROUP_CREATE <group_name>
 **Trả về:**
 
 - `220 Creation Successful`: Tạo nhóm thành công.
+- Response có thêm một dòng chứa `group_id` của nhóm vừa tạo.
 - `550 Group Name Missing`: Chưa cung cấp tên nhóm.
 - `500 Server Error`: Lỗi Server.
 
@@ -303,11 +305,25 @@ GROUP_LIST
 
 1. Kiểm tra người dùng đã đăng nhập chưa.
 2. Truy vấn các nhóm mà người dùng là thành viên.
-3. Trả về ID, tên nhóm và vai trò của người dùng trong từng nhóm.
+3. Trả về ID nhóm, tên nhóm, ID trưởng nhóm và thời gian tạo nhóm.
 
 **Trả về:**
 
 - `225 Group Listed`: Liệt kê thành công.
+- `500 Server Error`: Lỗi Server.
+
+### 3.5.1. Tìm kiếm nhóm
+
+**Request:**
+
+```text
+SEARCH_GROUP <keyword>
+```
+
+**Trả về:**
+
+- `229 Search Success`: Tìm kiếm thành công; mỗi dòng có dạng `group_id|name|owner_id|created_at`.
+- `515 User Not Authenticated`: Session chưa đăng nhập.
 - `500 Server Error`: Lỗi Server.
 
 ### 3.6. Lấy thông tin nhóm
@@ -412,6 +428,7 @@ REQUEST_PROCESS <group_id> <user_id> <action>
 
 Trong đó:
 
+- UI gửi `group_id` trực tiếp trong command; không cần chọn hoặc lưu nhóm hiện tại trong Session để xử lý yêu cầu.
 - `action = ACCEPT`: Chấp nhận yêu cầu.
 - `action = REJECT`: Từ chối yêu cầu.
 

@@ -13,124 +13,141 @@ void* handle_client(void* arg) {
 
     // Setup DB connector to client thread
     PGconn* conn = db_connect();
+    if (conn == NULL) {
+        send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+        return NULL;
+    }
 
     while (1) {
-        int recv_result = recv_until_delimiter(client_fd, buf, sizeof(buf), "\r\n");
+        int recv_result = recv_until_terminator(client_fd, buf, sizeof(buf), "\r\n");
 
         if (recv_result < 0) {
-            send_all(client_fd, "500 Server Error\r\n\r\n", 21);
+            break;
+        }
+
+        char command[32];
+        if (sscanf(buf, "%31s", command) != 1) {
+            send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
             continue;
         }
 
         // Group-related commands
-        if (strncmp(buf, "GROUP_LIST", 10) == 0) {
-            char cmd[32];
-            if (sscanf(buf, "%s", cmd) != 1) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", 21);
+        if (strcmp(command, "GROUP_LIST") == 0) {
+            char extra;
+            if (sscanf(buf, "%31s %c", command, &extra) != 1) {
+                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
                 continue;
             }
-            char res[BUFFER_SIZE];
-            handle_see_all_groups(client_fd, &head, conn, res, &session_mutex);
-            send_all(client_fd, res, strlen(res));
+            handle_see_all_groups(client_fd, &head, conn, &session_mutex);
             continue;
-        } else if (strncmp(buf, "GROUP_CREATE", 12) == 0) {
+        } else if (strcmp(command, "GROUP_CREATE") == 0) {
             char cmd[32], group_name[MAX_GROUP_NAME_LENGTH];
-            if (sscanf(buf, "%s %s", cmd, group_name) != 2) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", 21);
+            char extra;
+            int parsed = sscanf(buf, "%31s %63s %c", cmd, group_name, &extra);
+            if (parsed != 2) {
+                const char* error = parsed == 1
+                    ? "550 Group Name Missing\r\n\r\n"
+                    : "500 Server Error\r\n\r\n";
+                send_all(client_fd, error, strlen(error));
                 continue;
             }
-            char res[BUFFER_SIZE];
-            handle_create_group(client_fd, &head, conn, group_name, res, &session_mutex);
-            send_all(client_fd, res, strlen(res));
+            handle_create_group(client_fd, &head, conn, group_name, &session_mutex);
             continue;
-        } else if (strncmp(buf, "GROUP_LEAVE", 11) == 0) {
+        } else if (strcmp(command, "GROUP_LEAVE") == 0) {
             char cmd[32];
             long group_id;
-            if (sscanf(buf, "%s %ld", cmd, group_id) != 2) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", 21);
+            char extra;
+            if (sscanf(buf, "%31s %ld %c", cmd, &group_id, &extra) != 2) {
+                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
                 continue;
             }
-            char res[BUFFER_SIZE];
-            handle_leave_group(client_fd, &head, group_id, conn, res, &session_mutex);
-            send_all(client_fd, res, strlen(res));
+            handle_leave_group(client_fd, &head, group_id, conn, &session_mutex);
             continue;
-        } else if (strncmp(buf, "MEMBER_LIST", 11) == 0) {
+        } else if (strcmp(command, "MEMBER_LIST") == 0) {
             char cmd[32];
             long group_id;
-            if (sscanf(buf, "%s %ld", cmd, group_id) != 2) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", 21);
+            char extra;
+            if (sscanf(buf, "%31s %ld %c", cmd, &group_id, &extra) != 2) {
+                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
                 continue;
             }
 
-            char res[BUFFER_SIZE];
-            handle_list_all_members(client_fd, &head, group_id, conn, res, &session_mutex);
-            send_all(client_fd, res, strlen(res));
+            handle_list_all_members(client_fd, &head, group_id, conn, &session_mutex);
             continue;
-        } else if (strncmp(buf, "SEARCH_GROUP", 12) == 0) {
-            
+        } else if (strcmp(command, "SEARCH_GROUP") == 0) {
+            char cmd[32], keyword[MAX_GROUP_NAME_LENGTH];
+            char extra;
+            if (sscanf(buf, "%31s %63s %c", cmd, keyword, &extra) != 2) {
+                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                continue;
+            }
+            handle_search_group(client_fd, &head, conn, keyword, &session_mutex);
+            continue;
         }
 
         // Request related commands
-        if (strncmp(buf, "GROUP_JOIN", 10) == 0) {
+        if (strcmp(command, "GROUP_JOIN") == 0) {
             char cmd[32];
             long group_id;
-            if (sscanf(buf, "%s %ld", cmd, group_id) != 2) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", 21);
+            char extra;
+            if (sscanf(buf, "%31s %ld %c", cmd, &group_id, &extra) != 2) {
+                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                continue;
             }
-            char res[BUFFER_SIZE];
-            handle_create_request(client_fd, &head, group_id, conn, res, &session_mutex);
-            send_all(client_fd, res, strlen(res));
+            handle_create_request(client_fd, &head, group_id, conn, &session_mutex);
             continue;
-        } else if (strncmp(buf, "REQUEST_PROCESS", 15) == 0) {
+        } else if (strcmp(command, "REQUEST_PROCESS") == 0) {
             char cmd[32];
             long group_id;
             long user_id;
             char action[16];
+            char extra;
 
-            if (sscanf(buf, "%31s %ld %ld %15s", cmd, &group_id, &user_id, action) != 4) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", 21);
+            if (sscanf(buf, "%31s %ld %ld %15s %c", cmd, &group_id, &user_id, action, &extra) != 4) {
+                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
                 continue;
             }
 
-            char res[BUFFER_SIZE];
+            handle_process_request(client_fd, &head, group_id, user_id, action, conn, &session_mutex);
 
-            handle_process_request(client_fd, &head, group_id, user_id, action, conn, res, &session_mutex);
-
-            send_all(client_fd, res, strlen(res));
             continue;
         }
 
         // Invite related commands
-        if (strncmp(buf, "INVITE", 6) == 0) {
+        if (strcmp(command, "INVITE") == 0) {
             char cmd[32];
             long group_id, user_id;
-            if (sscanf(buf, "%s %ld %ld", cmd, group_id, user_id) != 3) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", 21);
+            char extra;
+            if (sscanf(buf, "%31s %ld %ld %c", cmd, &group_id, &user_id, &extra) != 3) {
+                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                continue;
             }
-            char res[BUFFER_SIZE];
-            handle_create_invite(client_fd, &head, group_id, user_id, conn, res, &session_mutex);
-            send_all(client_fd, res, strlen(res));
+            handle_create_invite(client_fd, &head, group_id, user_id, conn, &session_mutex);
             continue;
-        } else if (strncmp(buf, "INVITE_PROCESS", 6) == 0) {
+        } else if (strcmp(command, "INVITE_PROCESS") == 0) {
             char cmd[32], action[16];
             long group_id;
-            if (sscanf(buf, "%s %ld %s", cmd, group_id, action) != 3) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", 21);
+            char extra;
+            if (sscanf(buf, "%31s %ld %15s %c", cmd, &group_id, action, &extra) != 3) {
+                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                continue;
             }
-            char res[BUFFER_SIZE];
-            handle_process_invite(client_fd, &head, group_id, action, conn, res, &session_mutex);
-            send_all(client_fd, res, strlen(res));
+            handle_process_invite(client_fd, &head, group_id, action, conn, &session_mutex);
             continue;
-        } else if (strncmp(buf, "INVITE_LIST", 11) == 0) {
+        } else if (strcmp(command, "INVITE_LIST") == 0) {
             char cmd[32];
-            if (sscanf(buf, "%s", cmd) != 1) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", 21);
+            char extra;
+            if (sscanf(buf, "%31s %c", cmd, &extra) != 1) {
+                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                continue;
             }
-            char res[BUFFER_SIZE];
-            handle_list_invites(client_fd, &head, conn, res, &session_mutex);
-            send_all(client_fd, res, strlen(res));
+            handle_list_invites(client_fd, &head, conn, &session_mutex);
             continue;
         }
+
+        send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
     }
- 
+
+    db_disconnect(conn);
+    return NULL;
 }

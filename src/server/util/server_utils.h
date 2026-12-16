@@ -15,19 +15,20 @@ typedef struct Session {
 } Session;
 
 // Server start helper
-int start_server(int port, pthread_mutex_t* log_mutex);
+int start_server(int port);
 
 // Session management
-void add_session(Session** head, int client_fd, pthread_mutex_t* session_mutex);
+int add_session(Session** head, int client_fd, pthread_mutex_t* session_mutex);
 void remove_session(Session** head, int client_fd, pthread_mutex_t* session_mutex);
 Session* get_session(Session** head, int client_fd, pthread_mutex_t* session_mutex);
 
 // Data transfer
 int send_all(int socket_fd, const void* data, size_t length);
 int recv_all(int socket_fd, void* buffer, size_t length);
-int recv_until_delimiter(int socket_fd, char* buffer, size_t capacity, const char* delimiter);
+int recv_until_terminator(int socket_fd, char* buffer, size_t capacity, const char* delimiter);
 
-// Logging
-void log_write(const char* status, const char* message, pthread_mutex_t* log_mutex);
+// File transfer
+int send_file(int socket_fd, const char* filepath, size_t size);
+int recv_file(int socket_fd, const char* filepath, size_t size);
 
 #endif
