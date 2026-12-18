@@ -6,6 +6,7 @@
 
 /* Invitation operations */
 
+/* Returns a positive invite ID, 0 if a pending invite already exists, or -1 on error. */
 long create_invite(
     PGconn *conn,
     long owner_id,
@@ -27,11 +28,10 @@ int process_invite(
     const char* action
 );
 
-/* Invitation authorization checks */
+/* Returns 1 if a pending invite exists, 0 if not, or -1 on error. */
 
 int check_invite_exists(
     PGconn *conn,
-    long owner_id,
     long group_id,
     long invitee_id
 );

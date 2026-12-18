@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS entries (
 
     UNIQUE (id, group_id),
     UNIQUE (group_id, path),
+    CONSTRAINT entries_path_starts_with_root CHECK (path LIKE 'root/%'),
 
     FOREIGN KEY (uploader_id)
         REFERENCES users(id)
@@ -97,6 +98,37 @@ CREATE TABLE IF NOT EXISTS requests (
 -- Moi user chi co toi da 1 request PENDING cho cung 1 group tai 1 thoi diem
 CREATE UNIQUE INDEX IF NOT EXISTS idx_requests_unique_pending
     ON requests (requester_id, group_id)
+    WHERE status = 'PENDING';
+
+CREATE TABLE IF NOT EXISTS invites (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+
+    group_id BIGINT NOT NULL,
+    owner_id BIGINT NOT NULL,
+    invitee_id BIGINT NOT NULL,
+
+    status VARCHAR(16) NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING', 'ACCEPTED', 'REJECTED')),
+
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (group_id)
+        REFERENCES groups(id)
+        ON DELETE CASCADE,
+
+    FOREIGN KEY (owner_id)
+        REFERENCES users(id)
+        ON DELETE CASCADE,
+
+    FOREIGN KEY (invitee_id)
+        REFERENCES users(id)
+        ON DELETE CASCADE,
+
+    CHECK (owner_id <> invitee_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_invites_unique_pending_per_group_invitee
+    ON invites (group_id, invitee_id)
     WHERE status = 'PENDING';
 
 COMMIT;

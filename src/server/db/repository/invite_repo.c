@@ -14,6 +14,8 @@
 static const char* QUERY_CREATE_INVITE =
     "INSERT INTO invites (owner_id, group_id, invitee_id) "
     "VALUES ($1, $2, $3) "
+    "ON CONFLICT (group_id, invitee_id) WHERE status = 'PENDING' "
+    "DO NOTHING "
     "RETURNING id;";
 
 static const char* QUERY_GET_ALL_PENDING_INVITES =
@@ -45,9 +47,8 @@ static const char* QUERY_CHECK_INVITE_EXISTS =
     "SELECT EXISTS ("
     "    SELECT 1 "
     "    FROM invites "
-    "    WHERE owner_id = $1 "
-    "      AND group_id = $2 "
-    "      AND invitee_id = $3 "
+    "    WHERE group_id = $1 "
+    "      AND invitee_id = $2 "
     "      AND status = 'PENDING'"
     ");";
 
@@ -84,6 +85,11 @@ long create_invite(
     if (db_execute(conn, QUERY_CREATE_INVITE, 3, params, &result)
         != DB_EXECUTE_SUCCESS) {
         return -1;
+    }
+
+    if (PQntuples(result) == 0) {
+        PQclear(result);
+        return 0; /* A pending invite already exists. */
     }
 
     if (PQntuples(result) != 1) {
@@ -232,31 +238,27 @@ int process_invite(
 
 int check_invite_exists(
     PGconn *conn,
-    long owner_id,
     long group_id,
     long invitee_id
 ) {
-    if (conn == NULL || owner_id <= 0 || group_id <= 0 || invitee_id <= 0) {
+    if (conn == NULL || group_id <= 0 || invitee_id <= 0) {
         return -1;
     }
 
-    char owner_id_str[32];
     char group_id_str[32];
     char invitee_id_str[32];
 
-    snprintf(owner_id_str, sizeof(owner_id_str), "%ld", owner_id);
     snprintf(group_id_str, sizeof(group_id_str), "%ld", group_id);
     snprintf(invitee_id_str, sizeof(invitee_id_str), "%ld", invitee_id);
 
     const char *params[] = {
-        owner_id_str,
         group_id_str,
         invitee_id_str
     };
 
     PGresult *result = NULL;
 
-    if (db_execute(conn, QUERY_CHECK_INVITE_EXISTS, 3, params, &result)
+    if (db_execute(conn, QUERY_CHECK_INVITE_EXISTS, 2, params, &result)
         != DB_EXECUTE_SUCCESS) {
         return -1;
     }

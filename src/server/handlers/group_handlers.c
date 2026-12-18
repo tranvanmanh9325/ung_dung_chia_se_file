@@ -541,6 +541,12 @@ void handle_create_request(
     // Create the join request.
     long request_id = create_request(conn, user_id, group_id);
 
+    if (request_id == 0) {
+        strcpy(response, "553 Group Request Existed\r\n\r\n");
+        send_all(client_fd, response, strlen(response));
+        return;
+    }
+
     if (request_id < 0) {
         strcpy(response, "500 Server Error\r\n\r\n");
         send_all(client_fd, response, strlen(response));
@@ -762,7 +768,6 @@ void handle_create_invite(
     // Check whether a pending invitation already exists.
     int invite_exists = check_invite_exists(
         conn,
-        owner_id,
         group_id,
         invitee_id
     );
@@ -786,6 +791,12 @@ void handle_create_invite(
         group_id,
         invitee_id
     );
+
+    if (invite_id == 0) {
+        strcpy(response, "554 Group Invite Existed\r\n\r\n");
+        send_all(client_fd, response, strlen(response));
+        return;
+    }
 
     if (invite_id < 0) {
         strcpy(response, "500 Server Error\r\n\r\n");

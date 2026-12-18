@@ -13,6 +13,8 @@
 static const char* QUERY_CREATE_REQUEST =
     "INSERT INTO requests (requester_id, group_id) "
     "VALUES ($1, $2) "
+    "ON CONFLICT (requester_id, group_id) WHERE status = 'PENDING' "
+    "DO NOTHING "
     "RETURNING id;";
 
 static const char* QUERY_GET_ALL_PENDING_REQUESTS =
@@ -78,6 +80,11 @@ long create_request(PGconn *conn, long requester_id, long group_id)
     if (db_execute(conn, QUERY_CREATE_REQUEST, 2, params, &result)
         != DB_EXECUTE_SUCCESS) {
         return -1;
+    }
+
+    if (PQntuples(result) == 0) {
+        PQclear(result);
+        return 0; /* A pending request already exists. */
     }
 
     if (PQntuples(result) != 1) {

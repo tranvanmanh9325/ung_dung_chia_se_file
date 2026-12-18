@@ -1,4 +1,5 @@
 #include "client_handler.h"
+#include "file_handlers.h"
 #include "../util/server_utils.h"
 #include "../../common/constants.h"
 #include "../db/database.h"
@@ -142,6 +143,38 @@ void* handle_client(void* arg) {
                 continue;
             }
             handle_list_invites(client_fd, &head, conn, &session_mutex);
+            continue;
+        }
+
+        // File transfer commands
+        if (strcmp(command, "UPLOAD") == 0) {
+            char cmd[32];
+            char filename[MAX_ENTRY_NAME_LENGTH + 1];
+            long group_id, parent_id;
+            size_t filesize;
+            char extra;
+
+            if (sscanf(buf, "%31s %ld %ld %256s %zu %c", cmd,
+                       &group_id, &parent_id,
+                       filename, &filesize, &extra) != 4) {
+                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                continue;
+            }
+
+            handle_upload_file(client_fd, &head, conn, group_id, filename,
+                                parent_id, filesize);
+            continue;
+        } else if (strcmp(command, "DOWNLOAD") == 0) {
+            char cmd[32];
+            long entry_id;
+            char extra;
+
+            if (sscanf(buf, "%31s %ld %c", cmd, &entry_id, &extra) != 2) {
+                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                continue;
+            }
+
+            handle_download_file(client_fd, &head, conn, entry_id);
             continue;
         }
 

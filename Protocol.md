@@ -869,22 +869,22 @@ Di chuyển thư mục ID `15` vào thư mục ID `20`.
 **Request:**
 
 ```text
-UPLOAD <filename> <file_size>
+UPLOAD <group_id> <parent_id> <filename> <file_size>
 ```
 
-File được upload vào thư mục hiện tại trong Session.
+`group_id` là group nhận file. `parent_id` là ID của entry thư mục nhận file; dùng `0` để upload trực tiếp vào thư mục gốc của group. Server kiểm tra người dùng là thành viên của `group_id` và parent thuộc group đó, đồng thời có type `DIRECTORY`. UI chịu trách nhiệm chọn group và thư mục người dùng đang xem.
 
 **Quy trình xử lý:**
 
 1. Kiểm tra người dùng đã đăng nhập chưa.
-2. Kiểm tra người dùng là thành viên của nhóm hiện tại.
+2. Kiểm tra người dùng là thành viên của `group_id`.
 3. Kiểm tra tên file và kích thước file hợp lệ.
-4. Kiểm tra file cùng tên đã tồn tại trong thư mục hiện tại chưa.
-5. Chuẩn bị Data Connection để nhận dữ liệu.
+4. Kiểm tra parent thuộc `group_id` và có type `DIRECTORY` (hoặc là thư mục gốc của group đó khi `parent_id` bằng `0`).
+5. Kiểm tra file cùng tên đã tồn tại trong parent chưa.
 6. Thông báo Server đã sẵn sàng nhận file.
-7. Client truyền nội dung file qua Data Connection.
+7. Client truyền nội dung file qua kết nối client hiện tại.
 8. Server ghi dữ liệu theo từng buffer, không nạp toàn bộ file vào RAM.
-9. Sau khi nhận đủ dữ liệu, đóng Data Connection và tạo metadata file trong database.
+9. Sau khi nhận đủ dữ liệu, tạo metadata file trong database.
 10. Ghi log và trả kết quả.
 
 **Trả về:**
@@ -907,8 +907,10 @@ File được upload vào thư mục hiện tại trong Session.
 **Request:**
 
 ```text
-DOWNLOAD <file_id>
+DOWNLOAD <entry_id>
 ```
+
+`entry_id` là ID của file cần tải. Server tra cứu file theo ID trong group hiện tại; UI chịu trách nhiệm chỉ gửi ID của file người dùng đang xem.
 
 **Quy trình xử lý:**
 
@@ -916,10 +918,10 @@ DOWNLOAD <file_id>
 2. Kiểm tra file tồn tại và thuộc nhóm hiện tại.
 3. Kiểm tra người dùng có quyền truy cập nhóm chứa file không.
 4. Xác định kích thước file.
-5. Chuẩn bị Data Connection.
+5. Chuẩn bị kết nối truyền dữ liệu.
 6. Thông báo Server đã sẵn sàng gửi file.
-7. Server truyền nội dung file qua Data Connection.
-8. Sau khi truyền hoàn tất, đóng Data Connection và ghi log.
+7. Server truyền nội dung file qua kết nối client hiện tại.
+8. Sau khi truyền hoàn tất, ghi log.
 
 **Trả về:**
 
@@ -1147,13 +1149,13 @@ Data Connection được sử dụng cho:
 
 ```text
 Client -> Server:
-UPLOAD report.pdf 104857600
+UPLOAD 4 0 report.pdf 104857600
 
 Server -> Client:
 260 Transfer Ready
 
 Client -> Server:
-[Binary Data - 104857600 bytes]
+[Binary Data - 104857600 bytes on the client connection]
 
 Server -> Client:
 252 File Upload Successful

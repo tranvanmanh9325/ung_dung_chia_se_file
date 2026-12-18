@@ -51,6 +51,7 @@ CREATE TABLE entries (
 
     UNIQUE (id, group_id),
     UNIQUE (group_id, path),
+    CONSTRAINT entries_path_starts_with_root CHECK (path LIKE 'root/%'),
 
     FOREIGN KEY (uploader_id)
         REFERENCES users(id)
@@ -117,3 +118,7 @@ CREATE TABLE invites (
 
     CHECK (owner_id <> invitee_id)
 );
+
+CREATE UNIQUE INDEX idx_invites_unique_pending_per_group_invitee
+    ON invites (group_id, invitee_id)
+    WHERE status = 'PENDING';

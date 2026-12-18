@@ -8,6 +8,7 @@
 
 /* Join request operations */
 
+/* Returns a positive request ID, 0 if a pending request already exists, or -1 on error. */
 long create_request(
     PGconn *conn,
     long requester_id,

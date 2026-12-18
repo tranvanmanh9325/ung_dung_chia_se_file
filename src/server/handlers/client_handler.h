@@ -7,9 +7,7 @@ void handle_login(int client_fd);
 void handle_logout(int client_fd);
 
 // Files
-void handle_upload_file(int client_fd);
-void handle_download_file(int client_fd);
-void handle_delete_file(int client_fd);
+
 
 // Directories
 void handle_create_directory(int client_fd);

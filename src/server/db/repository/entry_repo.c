@@ -8,6 +8,11 @@
 
 #include "../database.h"
 
+static bool path_starts_at_root(const char *path)
+{
+    return path != NULL && strncmp(path, "root/", 5) == 0;
+}
+
 static const char * const QUERY_GET_ENTRIES_BY_PARENT =
     "SELECT id, name, type, path, uploader_id, group_id, parent_id, uploaded_at "
     "FROM entries "
@@ -35,6 +40,16 @@ static const char * const QUERY_CHECK_DUPLICATE_ENTRY =
     "    AND type = $4"
     ");";
 
+static const char * const QUERY_GET_DIRECTORY_ENTRY_INFO =
+    "SELECT group_id, path FROM entries "
+    "WHERE id = $1 AND group_id = $2 AND type = 'DIRECTORY';";
+
+static const char * const QUERY_GET_GROUP_DIRECTORY_INFO =
+    "SELECT id, dir_path FROM groups WHERE id = $1;";
+
+static const char * const QUERY_GET_FILE_ENTRY_INFO =
+    "SELECT group_id, path FROM entries WHERE id = $1 AND type = 'FILE';";
+
 /* Chốt kiểu tên vì tham số này cũng được dùng để ghép đường dẫn. */
 static const char * const QUERY_INSERT_ENTRY =
     "INSERT INTO entries (name, type, path, uploader_id, group_id, parent_id) "
@@ -50,6 +65,8 @@ static const char * const QUERY_INSERT_ENTRY =
     "    AND parent.group_id = g.id "
     "    AND parent.type = 'DIRECTORY' "
     "WHERE g.id = $5::bigint "
+    "    AND g.dir_path LIKE 'root/%' "
+    "    AND ($3 IS NULL OR parent.path LIKE 'root/%') "
     "    AND ($3 IS NULL OR parent.id IS NOT NULL) "
     "RETURNING id, name, type, path, uploader_id, group_id, parent_id, uploaded_at;";
 
@@ -177,6 +194,109 @@ void check_duplicate_entry(PGconn *conn, long group_id, const char *parent_id, c
     PQclear(result);
 }
 
+static int get_entry_info(
+    PGconn *conn,
+    long entry_id,
+    long expected_group_id,
+    const char *query,
+    long *group_id,
+    char *path,
+    size_t path_capacity
+) {
+    if (conn == NULL || entry_id <= 0 || expected_group_id < 0 || group_id == NULL ||
+        path == NULL || path_capacity == 0) {
+        return -1;
+    }
+
+    char entry_id_str[32];
+    char expected_group_id_str[32];
+    snprintf(entry_id_str, sizeof(entry_id_str), "%ld", entry_id);
+    snprintf(expected_group_id_str, sizeof(expected_group_id_str), "%ld", expected_group_id);
+
+    const char *params[] = { entry_id_str, expected_group_id_str };
+    PGresult *result = NULL;
+
+    int param_count = expected_group_id == 0 ? 1 : 2;
+    if (db_execute(conn, query, param_count, params, &result) != DB_EXECUTE_SUCCESS) {
+        return -1;
+    }
+
+    if (PQntuples(result) == 0) {
+        PQclear(result);
+        return 1;
+    }
+
+    if (PQntuples(result) != 1) {
+        PQclear(result);
+        return -1;
+    }
+
+    long found_group_id = atol(PQgetvalue(result, 0, 0));
+    int written = snprintf(path, path_capacity, "%s", PQgetvalue(result, 0, 1));
+    PQclear(result);
+
+    if (found_group_id <= 0 || written < 0 || (size_t)written >= path_capacity ||
+        !path_starts_at_root(path)) {
+        return -1;
+    }
+
+    *group_id = found_group_id;
+    return 0;
+}
+
+int get_directory_entry_info(
+    PGconn *conn,
+    long group_id,
+    long entry_id,
+    char *path,
+    size_t path_capacity
+) {
+    if (conn == NULL || group_id <= 0 || entry_id < 0 || path == NULL || path_capacity == 0) {
+        return -1;
+    }
+
+    if (entry_id > 0) {
+        long found_group_id = 0;
+        return get_entry_info(conn, entry_id, group_id,
+                              QUERY_GET_DIRECTORY_ENTRY_INFO, &found_group_id,
+                              path, path_capacity);
+    }
+
+    char group_id_str[32];
+    snprintf(group_id_str, sizeof(group_id_str), "%ld", group_id);
+    const char *params[] = { group_id_str };
+    PGresult *result = NULL;
+
+    if (db_execute(conn, QUERY_GET_GROUP_DIRECTORY_INFO, 1, params, &result) != DB_EXECUTE_SUCCESS) {
+        return -1;
+    }
+
+    if (PQntuples(result) == 0) {
+        PQclear(result);
+        return 1;
+    }
+
+    int written = snprintf(path, path_capacity, "%s", PQgetvalue(result, 0, 1));
+    PQclear(result);
+
+    if (written < 0 || (size_t)written >= path_capacity || !path_starts_at_root(path)) {
+        return -1;
+    }
+
+    return 0;
+}
+
+int get_file_entry_info(
+    PGconn *conn,
+    long entry_id,
+    long *group_id,
+    char *path,
+    size_t path_capacity
+) {
+    return get_entry_info(conn, entry_id, 0, QUERY_GET_FILE_ENTRY_INFO,
+                          group_id, path, path_capacity);
+}
+
 void insert_entry(PGconn *conn, const char *name, const char *type, const char *parent_id, long uploader_id, long group_id, Entry **entry)
 {
     char uploader_id_str[32], group_id_str[32];
@@ -213,6 +333,11 @@ void insert_entry(PGconn *conn, const char *name, const char *type, const char *
 
 void rename_entry(PGconn *conn, long entry_id, long group_id, const char *new_name, const char *new_path)
 {
+    if (!path_starts_at_root(new_path)) {
+        fprintf(stderr, "[DB] Entry path must start with 'root/'.");
+        return;
+    }
+
     char entry_id_str[32], group_id_str[32];
     snprintf(entry_id_str, sizeof(entry_id_str), "%ld", entry_id);
     snprintf(group_id_str, sizeof(group_id_str), "%ld", group_id);
@@ -234,6 +359,11 @@ void rename_entry(PGconn *conn, long entry_id, long group_id, const char *new_na
 
 void update_descendant_paths(PGconn *conn, const char *new_path, const char *old_path, long group_id)
 {
+    if (!path_starts_at_root(new_path) || !path_starts_at_root(old_path)) {
+        fprintf(stderr, "[DB] Entry paths must start with 'root/'.");
+        return;
+    }
+
     char group_id_str[32];
     snprintf(group_id_str, sizeof(group_id_str), "%ld", group_id);
 
