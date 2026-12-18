@@ -3,6 +3,7 @@
 #include "../db/repository/group_repo.h"
 #include "../db/repository/request_repo.h"
 #include "../db/repository/invite_repo.h"
+#include "../db/repository/user_repo.h"
 #include "../db/repository/models.h"
 #include "../../common/constants.h"
 #include <stdlib.h>

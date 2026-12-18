@@ -41,7 +41,7 @@ int start_server(int port) {
         return -1;
     }
 
-    printf("Server started on port %d....", port);
+    printf("Server started on port %d....\n", port);
     return server_fd;
 
 }

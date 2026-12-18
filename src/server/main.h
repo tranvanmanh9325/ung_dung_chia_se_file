@@ -4,7 +4,6 @@
 // THIS FILE DEFINES THE GLOBAL VARIABLES OF THE SERVER
 #include "./util/server_utils.h"
 #include <pthread.h>
-#include <libpq-fe.h>
 
 #define PORT 8001
 

@@ -47,6 +47,13 @@ static const char * const QUERY_UPDATE_USER_PASSWORD =
     "SET password = $2 "
     "WHERE id = $1;";
 
+static const char * const QUERY_CHECK_USER_EXISTS =
+    "SELECT EXISTS ("
+    "    SELECT 1 "
+    "    FROM users "
+    "    WHERE id = $1"
+    ");";
+
 int user_repo_init(void)
 {
     if (sodium_init() < 0) {
@@ -66,6 +73,34 @@ int check_username_exist(PGconn *conn, const char *name, bool *res)
     PGresult *result = NULL;
 
     if (db_execute(conn, QUERY_CHECK_USERNAME_EXIST, 1, params, &result) == DB_EXECUTE_FAILED) {
+        return -1;
+    }
+
+    if (PQntuples(result) > 0) {
+        const char *value = PQgetvalue(result, 0, 0);
+        *res = (value != NULL && strcmp(value, "t") == 0);
+    }
+
+    PQclear(result);
+    return 0;
+}
+
+int check_user_exists(PGconn *conn, long user_id, bool *res)
+{
+    if (conn == NULL || user_id <= 0 || res == NULL) {
+        return -1;
+    }
+
+    *res = false;
+
+    char id_buf[32];
+    snprintf(id_buf, sizeof(id_buf), "%ld", user_id);
+
+    const char *params[] = { id_buf };
+    PGresult *result = NULL;
+
+    if (db_execute(conn, QUERY_CHECK_USER_EXISTS, 1, params, &result)
+        == DB_EXECUTE_FAILED) {
         return -1;
     }
 

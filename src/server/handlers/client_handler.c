@@ -2,6 +2,7 @@
 #include "file_handlers.h"
 #include "../util/server_utils.h"
 #include "../../common/constants.h"
+#include "group_handlers.h"
 #include "../db/database.h"
 #include "../main.h"
 #include <stdio.h>
@@ -20,7 +21,7 @@ void* handle_client(void* arg) {
     }
 
     while (1) {
-        int recv_result = recv_until_terminator(client_fd, buf, sizeof(buf), "\r\n");
+        int recv_result = recv_until_terminator(client_fd, buf, sizeof(buf), "\n");
 
         if (recv_result < 0) {
             break;
@@ -29,6 +30,15 @@ void* handle_client(void* arg) {
         char command[32];
         if (sscanf(buf, "%31s", command) != 1) {
             send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+            continue;
+        }
+
+        // Login stub
+        if (strcmp(command, "LOGIN") == 0) {
+            Session* s = get_session(&head, client_fd, &session_mutex);
+            s->logged_in = 1;
+            s->user_id = 1;
+            send_all(client_fd, "211 Login Successful\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
             continue;
         }
 
@@ -175,6 +185,9 @@ void* handle_client(void* arg) {
             }
 
             handle_download_file(client_fd, &head, conn, entry_id);
+            continue;
+        } else {
+            send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
             continue;
         }
 
