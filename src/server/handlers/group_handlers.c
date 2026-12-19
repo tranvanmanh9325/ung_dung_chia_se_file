@@ -15,8 +15,8 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <ctype.h>
 #include <stdbool.h>
+#include <unistd.h>
 
 // ================================
 // GROUP RELATED HANDLERS
@@ -36,6 +36,7 @@ void handle_see_all_groups(
     if (session == NULL) {
         strcpy(response, "500 Server Error\r\n\r\n");
         send_all(client_fd, response, strlen(response));
+        printf("[SERVER] Session is null.\n");
         return;
     }
 
@@ -53,6 +54,7 @@ void handle_see_all_groups(
 
     if (result < 0) {
         strcpy(response, "500 Server Error\r\n\r\n");
+        printf("[SERVER] DB function get_all_groups_of_user() failed.\n");
         send_all(client_fd, response, strlen(response));
         return;
     }
@@ -109,12 +111,14 @@ void handle_create_group(
     if (session == NULL) {
         strcpy(response, "500 Server Error\r\n\r\n");
         send_all(client_fd, response, strlen(response));
+        printf("[SERVER] Get session returned null.\n");
         return;
     }
 
     if (!session->logged_in) {
         strcpy(response, "515 User Not Authenticated\r\n\r\n");
         send_all(client_fd, response, strlen(response));
+        printf("[SERVER] User cannot perform this function without being logged in.\n");
         return;
     }
 
@@ -129,36 +133,30 @@ void handle_create_group(
     long new_group_id = create_group(conn, group_name, user_id);
 
     if (new_group_id == -1) {
+        printf("[SERVER] DB function create_group() failed.\n");
         strcpy(response, "500 Server Error\r\n\r\n");
         send_all(client_fd, response, strlen(response));
         return;
     }
 
+    // Create root/ if it does not exist.
     struct stat st;
 
     if (stat(FILE_STORAGE_ROOT, &st) < 0) {
-        if (errno != ENOENT || mkdir(FILE_STORAGE_ROOT, 0755) < 0) {
-            if (delete_group(conn, new_group_id, user_id) < 0) {
-                // Rollback failed.
-            }
+        // If the mkdir fails, rollback
+        if (mkdir(FILE_STORAGE_ROOT, 0755) < 0 && errno != EEXIST) {
+            delete_group(conn, new_group_id, user_id);
 
             strcpy(response, "500 Server Error\r\n\r\n");
             send_all(client_fd, response, strlen(response));
             return;
         }
-    } else if (!S_ISDIR(st.st_mode)) {
-        if (delete_group(conn, new_group_id, user_id) < 0) {
-            // Rollback failed.
-        }
-
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
     }
 
+    // Create root/<group_id>/.
     char group_dir[512];
 
-    int path_length = snprintf(
+    snprintf(
         group_dir,
         sizeof(group_dir),
         "%s/%ld",
@@ -166,39 +164,21 @@ void handle_create_group(
         new_group_id
     );
 
-    if (path_length < 0 || (size_t)path_length >= sizeof(group_dir)) {
-        if (delete_group(conn, new_group_id, user_id) < 0) {
-            // Rollback failed.
-        }
-
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
     if (mkdir(group_dir, 0755) < 0) {
-        if (delete_group(conn, new_group_id, user_id) < 0) {
-            // Rollback failed.
-        }
+        delete_group(conn, new_group_id, user_id);
 
         strcpy(response, "500 Server Error\r\n\r\n");
         send_all(client_fd, response, strlen(response));
         return;
     }
 
-    strcpy(response, "220 Creation Successful\r\n");
-
-    char response_body[64];
-
+    // Group created successfully.
     snprintf(
-        response_body,
-        sizeof(response_body),
-        "%ld\r\n",
+        response,
+        sizeof(response),
+        "220 Creation Successful\r\n%ld\r\n\r\n",
         new_group_id
     );
-
-    strcat(response, response_body);
-    strcat(response, "\r\n");
 
     send_all(client_fd, response, strlen(response));
 }
@@ -435,7 +415,7 @@ void handle_list_all_members(
         int written = snprintf(
             response + used,
             sizeof(response) - used,
-            "%ld %s %s\r\n",
+            "%ld|%s|%s\r\n",
             members[i].id,
             members[i].name,
             is_owner ? "OWNER" : "MEMBER"
@@ -557,6 +537,102 @@ void handle_create_request(
     strcpy(response, "221 Request Sent\r\n\r\n");
 
     send_all(client_fd, response, strlen(response));
+}
+
+void handle_list_requests(
+    int client_fd,
+    Session** head,
+    long group_id,
+    PGconn* conn,
+    pthread_mutex_t* session_mutex
+) {
+    char response[BUFFER_SIZE];
+
+    response[0] = '\0';
+
+    // Get the authenticated user's session.
+    Session* session = get_session(head, client_fd, session_mutex);
+
+    if (session == NULL) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        send_all(client_fd, response, strlen(response));
+        return;
+    }
+
+    if (!session->logged_in) {
+        strcpy(response, "515 User Not Authenticated\r\n\r\n");
+        send_all(client_fd, response, strlen(response));
+        return;
+    }
+
+    long user_id = session->user_id;
+
+    // Check whether the group exists.
+    bool group_exists = false;
+
+    if (check_group_exists(conn, group_id, &group_exists) < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        send_all(client_fd, response, strlen(response));
+        return;
+    }
+
+    if (!group_exists) {
+        strcpy(response, "551 Group Not Found\r\n\r\n");
+        send_all(client_fd, response, strlen(response));
+        return;
+    }
+
+    // Check whether the user is the group owner.
+    bool is_owner = false;
+
+    if (check_group_owner(conn, group_id, user_id, &is_owner) < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        send_all(client_fd, response, strlen(response));
+        return;
+    }
+
+    if (!is_owner) {
+        strcpy(response, "516 Permission Denied\r\n\r\n");
+        send_all(client_fd, response, strlen(response));
+        return;
+    }
+
+    // Retrieve all pending requests.
+    Request* requests = NULL;
+
+    int count = get_all_pending_requests(conn, group_id, &requests);
+
+    if (count < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        send_all(client_fd, response, strlen(response));
+        return;
+    }
+
+    // Send the response header.
+    strcpy(response, "222 Request List Successful\r\n");
+    send_all(client_fd, response, strlen(response));
+
+    // Send each request.
+    for (int i = 0; i < count; i++) {
+        snprintf(
+            response,
+            sizeof(response),
+            "%ld|%ld|%ld|%s|%s\r\n",
+            requests[i].id,
+            requests[i].requester_id,
+            requests[i].group_id,
+            requests[i].status,
+            requests[i].created_at
+        );
+
+        send_all(client_fd, response, strlen(response));
+    }
+
+    // End the response.
+    strcpy(response, "\r\n");
+    send_all(client_fd, response, strlen(response));
+
+    free(requests);
 }
 
 void handle_process_request(

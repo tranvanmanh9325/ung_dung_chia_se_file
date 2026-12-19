@@ -12,20 +12,19 @@
  * ============================================================ */
 
 static const char* QUERY_CREATE_GROUP =
-    "WITH new_group AS ( "
-    "    INSERT INTO groups (name, dir_path, owner_id) "
-    "    VALUES ($1, '', $2) "
-    "    RETURNING id, owner_id "
+    "WITH generated_id AS ( "
+    "    SELECT nextval(pg_get_serial_sequence('groups', 'id')) AS id "
     "), "
-    "updated_group AS ( "
-    "    UPDATE groups "
-    "    SET dir_path = 'root/' || id "
-    "    WHERE id = (SELECT id FROM new_group) "
-    "    RETURNING id "
+    "new_group AS ( "
+    "    INSERT INTO groups (id, name, dir_path, owner_id) "
+    "    OVERRIDING SYSTEM VALUE "
+    "    SELECT id, $1, 'root/' || id, $2 "
+    "    FROM generated_id "
+    "    RETURNING id, owner_id "
     ") "
     "INSERT INTO users_groups (user_id, group_id, is_owner) "
-    "SELECT new_group.owner_id, updated_group.id, TRUE "
-    "FROM new_group, updated_group "
+    "SELECT owner_id, id, TRUE "
+    "FROM new_group "
     "RETURNING group_id;";
 
 static const char* QUERY_SEARCH_GROUPS =
@@ -79,6 +78,7 @@ static const char* QUERY_CHECK_GROUP_OWNER =
 long create_group(PGconn* conn, const char* group_name, long owner_id)
 {
     if (conn == NULL || group_name == NULL || owner_id <= 0) {
+        printf("[DB] Invalid create_group arguments.\n");
         return -1;
     }
 
@@ -93,12 +93,27 @@ long create_group(PGconn* conn, const char* group_name, long owner_id)
 
     PGresult* result = NULL;
 
-    if (db_execute(conn, QUERY_CREATE_GROUP, 2, params, &result)
-        != DB_EXECUTE_SUCCESS) {
+    int status = db_execute(
+        conn,
+        QUERY_CREATE_GROUP,
+        2,
+        params,
+        &result
+    );
+
+    if (status != DB_EXECUTE_SUCCESS) {
+        printf("[DB] create_group query failed.\n");
+        printf("[DB] Error: %s\n", PQerrorMessage(conn));
+        return -1;
+    }
+
+    if (result == NULL) {
+        printf("[DB] Query result is NULL.\n");
         return -1;
     }
 
     if (PQntuples(result) == 0) {
+        printf("[DB] Query returned zero rows.\n");
         PQclear(result);
         return -1;
     }

@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 void* handle_client(void* arg) {
     int client_fd = *(int*) arg;
@@ -16,12 +17,16 @@ void* handle_client(void* arg) {
     // Setup DB connector to client thread
     PGconn* conn = db_connect();
     if (conn == NULL) {
-        send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+        send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
+        close(client_fd);
+        db_disconnect(conn);
         return NULL;
     }
 
     while (1) {
-        int recv_result = recv_until_terminator(client_fd, buf, sizeof(buf), "\n");
+        int recv_result = recv_until_terminator(client_fd, buf, sizeof(buf), "\r\n");
+        printf("[SERVER] Received command: %s\n", buf);
+        fflush(stdout);
 
         if (recv_result < 0) {
             break;
@@ -29,16 +34,19 @@ void* handle_client(void* arg) {
 
         char command[32];
         if (sscanf(buf, "%31s", command) != 1) {
-            send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+            send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
             continue;
         }
 
         // Login stub
         if (strcmp(command, "LOGIN") == 0) {
+            long user_id;
+            sscanf(buf, "%31s %ld", command, &user_id);
             Session* s = get_session(&head, client_fd, &session_mutex);
             s->logged_in = 1;
-            s->user_id = 1;
-            send_all(client_fd, "211 Login Successful\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+            s->user_id = user_id;
+            send_all(client_fd, "211 Login Successful\r\n\r\n", strlen("211 Login Successful\r\n\r\n"));
+            printf("[SERVER] User with id %ld logged in.\n", user_id);
             continue;
         }
 
@@ -46,7 +54,7 @@ void* handle_client(void* arg) {
         if (strcmp(command, "GROUP_LIST") == 0) {
             char extra;
             if (sscanf(buf, "%31s %c", command, &extra) != 1) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
             handle_see_all_groups(client_fd, &head, conn, &session_mutex);
@@ -59,6 +67,7 @@ void* handle_client(void* arg) {
                 const char* error = parsed == 1
                     ? "550 Group Name Missing\r\n\r\n"
                     : "500 Server Error\r\n\r\n";
+                printf("[SERVER] Group creation: Wrong number of arguments.\n");
                 send_all(client_fd, error, strlen(error));
                 continue;
             }
@@ -69,7 +78,7 @@ void* handle_client(void* arg) {
             long group_id;
             char extra;
             if (sscanf(buf, "%31s %ld %c", cmd, &group_id, &extra) != 2) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
             handle_leave_group(client_fd, &head, group_id, conn, &session_mutex);
@@ -79,7 +88,7 @@ void* handle_client(void* arg) {
             long group_id;
             char extra;
             if (sscanf(buf, "%31s %ld %c", cmd, &group_id, &extra) != 2) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
 
@@ -89,7 +98,7 @@ void* handle_client(void* arg) {
             char cmd[32], keyword[MAX_GROUP_NAME_LENGTH];
             char extra;
             if (sscanf(buf, "%31s %63s %c", cmd, keyword, &extra) != 2) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
             handle_search_group(client_fd, &head, conn, keyword, &session_mutex);
@@ -102,7 +111,7 @@ void* handle_client(void* arg) {
             long group_id;
             char extra;
             if (sscanf(buf, "%31s %ld %c", cmd, &group_id, &extra) != 2) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
             handle_create_request(client_fd, &head, group_id, conn, &session_mutex);
@@ -115,12 +124,23 @@ void* handle_client(void* arg) {
             char extra;
 
             if (sscanf(buf, "%31s %ld %ld %15s %c", cmd, &group_id, &user_id, action, &extra) != 4) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
 
             handle_process_request(client_fd, &head, group_id, user_id, action, conn, &session_mutex);
 
+            continue;
+        } else if (strcmp(command, "REQUEST_LIST") == 0) {
+            char cmd[32];
+            long group_id;
+
+            if (sscanf(buf, "%31s %ld", cmd, &group_id) != 2) {
+                send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
+                continue;
+            }
+
+            handle_list_requests(client_fd, &head, group_id, conn, &session_mutex);
             continue;
         }
 
@@ -130,7 +150,7 @@ void* handle_client(void* arg) {
             long group_id, user_id;
             char extra;
             if (sscanf(buf, "%31s %ld %ld %c", cmd, &group_id, &user_id, &extra) != 3) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
             handle_create_invite(client_fd, &head, group_id, user_id, conn, &session_mutex);
@@ -140,7 +160,7 @@ void* handle_client(void* arg) {
             long group_id;
             char extra;
             if (sscanf(buf, "%31s %ld %15s %c", cmd, &group_id, action, &extra) != 3) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
             handle_process_invite(client_fd, &head, group_id, action, conn, &session_mutex);
@@ -149,7 +169,7 @@ void* handle_client(void* arg) {
             char cmd[32];
             char extra;
             if (sscanf(buf, "%31s %c", cmd, &extra) != 1) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
             handle_list_invites(client_fd, &head, conn, &session_mutex);
@@ -158,6 +178,7 @@ void* handle_client(void* arg) {
 
         // File transfer commands
         if (strcmp(command, "UPLOAD") == 0) {
+            
             char cmd[32];
             char filename[MAX_ENTRY_NAME_LENGTH + 1];
             long group_id, parent_id;
@@ -165,12 +186,16 @@ void* handle_client(void* arg) {
             char extra;
 
             if (sscanf(buf, "%31s %ld %ld %256s %zu %c", cmd,
-                       &group_id, &parent_id,
-                       filename, &filesize, &extra) != 4) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                    &group_id, &parent_id,
+                    filename, &filesize, &extra) != 5) {
+
+                send_all(client_fd, "500 Server Error\r\n\r\n",
+                        strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
 
+            printf("[SERVER] UPLOAD dispatched\n");
+            fflush(stdout);
             handle_upload_file(client_fd, &head, conn, group_id, filename,
                                 parent_id, filesize);
             continue;
@@ -180,20 +205,22 @@ void* handle_client(void* arg) {
             char extra;
 
             if (sscanf(buf, "%31s %ld %c", cmd, &entry_id, &extra) != 2) {
-                send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+                send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
 
             handle_download_file(client_fd, &head, conn, entry_id);
             continue;
         } else {
-            send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+            send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
             continue;
         }
 
-        send_all(client_fd, "500 Server Error\r\n\r\n", sizeof("500 Server Error\r\n\r\n") - 1);
+        send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
     }
 
     db_disconnect(conn);
+    remove_session(&head, client_fd, &session_mutex);
+    close(client_fd);
     return NULL;
 }

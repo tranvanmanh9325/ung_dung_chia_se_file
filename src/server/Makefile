@@ -1,18 +1,12 @@
-
 CC = gcc
 
-PQ_PREFIX = $(shell brew --prefix libpq)
-SODIUM_PREFIX = $(shell brew --prefix libsodium)
-
-CFLAGS = -Wall -Wextra \
+CFLAGS = -Wall -Wextra -g \
          -Iinclude \
-         -I$(PQ_PREFIX)/include \
-         -I$(SODIUM_PREFIX)/include
+         $(shell pkg-config --cflags libpq libsodium)
 
-LDFLAGS = -L$(PQ_PREFIX)/lib \
-          -L$(SODIUM_PREFIX)/lib
+LDFLAGS =
 
-LDLIBS = -lpq -lsodium
+LDLIBS = $(shell pkg-config --libs libpq libsodium) -lpthread
 
 SRC = $(shell find . -type f -name "*.c")
 OBJ = $(SRC:.c=.o)
@@ -23,6 +17,9 @@ all: $(TARGET)
 
 $(TARGET): $(OBJ)
 	$(CC) $(OBJ) $(LDFLAGS) $(LDLIBS) -o $(TARGET)
+
+%.o: %.c
+	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
 	find . -type f -name "*.o" -delete
