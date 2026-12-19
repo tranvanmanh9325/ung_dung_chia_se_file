@@ -44,4 +44,18 @@ wsl -u root -e sh scripts/setup_db.sh $wslUser
 ```
 
 Script cài PostgreSQL nếu thiếu, khởi động dịch vụ và nạp schema vào
-`fileshare_test`. Chạy `make test` từ Ubuntu WSL bằng user mặc định.
+`fileshare_test`.
+
+## Chạy server, client, test
+
+Trong Ubuntu WSL, bật PostgreSQL và dùng cổng tương ứng qua `PGPORT` (mặc định 5432).
+`tests/setup_test_db.sh` tạo lại các bảng trong `fileshare_test`.
+
+```sh
+sh tests/setup_test_db.sh
+make -C tests server client
+DATABASE_URL=dbname=fileshare_test ./build/server
+# Mở terminal khác trong repo
+./build/client
+make -C tests test
+```
