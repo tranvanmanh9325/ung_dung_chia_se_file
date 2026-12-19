@@ -25,7 +25,8 @@ static void* client_worker(void* arg) {
 }
 
 int main(void) {
-    int server_fd = start_server(PORT);
+    const char *port = getenv("SERVER_PORT");
+    int server_fd = start_server(port && *port ? atoi(port) : PORT);
     if (server_fd < 0) {
         return 1;
     }

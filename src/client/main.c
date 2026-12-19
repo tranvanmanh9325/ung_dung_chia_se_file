@@ -1,4 +1,5 @@
 #include "util/client_utils.h"
+#include "fs_commands.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -109,6 +110,9 @@ int main(void) {
         printf("4. Get requests you sent\n");
         printf("5. Download file\n");
         printf("6. Upload file\n");
+        printf("7. Xóa thành viên\n8. Liệt kê thư mục\n9. Tạo thư mục\n");
+        printf("10. Đổi tên file\n11. Xóa file\n12. Sao chép file\n13. Di chuyển file\n");
+        printf("14. Đổi tên thư mục\n15. Xóa thư mục\n16. Sao chép thư mục\n17. Di chuyển thư mục\n");
         printf("0. Exit\n");
         printf("==================================\n");
         printf("Enter your choice: ");
@@ -411,6 +415,11 @@ int main(void) {
 
                 continue;
             }
+
+            case 7: case 8: case 9: case 10: case 11: case 12:
+            case 13: case 14: case 15: case 16: case 17:
+                if (fs_run_command(socket_fd, choice) < 0) goto cleanup;
+                continue;
 
             case 0:
                 goto cleanup;

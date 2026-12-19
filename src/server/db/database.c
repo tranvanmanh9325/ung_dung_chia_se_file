@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <libpq-fe.h>
 #include "database.h"
 #include "config.h"
@@ -24,7 +25,8 @@ PGconn* db_connect(void) {
         NULL
     };
 
-    PGconn *conn = PQconnectdbParams(keywords, values, 0);
+    const char *url = getenv("DATABASE_URL");
+    PGconn *conn = url && *url ? PQconnectdb(url) : PQconnectdbParams(keywords, values, 0);
 
     if (conn == NULL || PQstatus(conn) != CONNECTION_OK) {
         fprintf(stderr, "[DB] Connection to database failed: %s\n",
