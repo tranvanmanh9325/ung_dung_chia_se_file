@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <pthread.h>
@@ -62,12 +63,16 @@ int start_passive_listener(int client_fd) {
 }
 
 int accept_passive_connection(int listener_fd) {
-    int data_fd;
-    do {
-        data_fd = accept(listener_fd, NULL, NULL);
-    } while (data_fd < 0 && errno == EINTR);
-
+    const struct timeval timeout = { .tv_sec = 60 };
+    int data_fd = -1;
+    if (setsockopt(listener_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0) {
+        do {
+            data_fd = accept(listener_fd, NULL, NULL);
+        } while (data_fd < 0 && errno == EINTR);
+    }
+    int err = errno;
     close(listener_fd);
+    if (data_fd < 0) errno = err;
     return data_fd;
 }
 
@@ -210,7 +215,7 @@ int send_all(int socket_fd, const void *data, size_t length) {
     size_t total_sent = 0;
 
     while (total_sent < length) {
-        ssize_t sent = send(socket_fd, ptr + total_sent, length - total_sent, 0);
+        ssize_t sent = send(socket_fd, ptr + total_sent, length - total_sent, MSG_NOSIGNAL);
 
         if (sent < 0) {
             if (errno == EINTR) continue;
@@ -218,12 +223,29 @@ int send_all(int socket_fd, const void *data, size_t length) {
         }
 
         if (sent == 0) {
+            errno = EPIPE;
             return -1;
         }
 
         total_sent += sent;
     }
 
+    return 0;
+}
+
+int recv_all(int socket_fd, void *buffer, size_t length) {
+    char *ptr = buffer;
+    size_t total = 0;
+    while (total < length) {
+        ssize_t n = recv(socket_fd, ptr + total, length - total, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return -1;
+        if (n == 0) {
+            errno = ECONNRESET;
+            return -1;
+        }
+        total += (size_t)n;
+    }
     return 0;
 }
 
@@ -257,8 +279,10 @@ int recv_until_terminator(
             return -1;
         }
 
-        if (received == 0)
+        if (received == 0) {
+            errno = ECONNRESET;
             return -1;
+        }
 
         total_received++;
 
@@ -289,7 +313,7 @@ int send_file(int socket_fd, const char *filepath, size_t size) {
         return -1;
     }
 
-    unsigned char buffer[BUFFER_SIZE * 4];
+    unsigned char buffer[64 * 1024];
     size_t remaining = size;
     int result = 0;
 
@@ -311,9 +335,9 @@ int send_file(int socket_fd, const char *filepath, size_t size) {
         remaining -= bytes_read;
     }
 
-    if (fclose(file) != 0) {
-        result = -1;
-    }
+    int err = errno;
+    if (fclose(file) != 0 && result == 0) return -1;
+    if (result < 0) errno = err;
     return result;
 }
 
@@ -329,26 +353,16 @@ int recv_file(int socket_fd, const char *filepath, size_t size) {
         return -1;
     }
 
-    unsigned char buffer[BUFFER_SIZE * 4];
+    unsigned char buffer[64 * 1024];
     size_t remaining = size;
     int result = 0;
 
     while (remaining > 0) {
         size_t chunk_size = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
-        size_t received_total = 0;
-        while (received_total < chunk_size) {
-            ssize_t received = recv(socket_fd, buffer + received_total,
-                                    chunk_size - received_total, 0);
-            if (received < 0 && errno == EINTR) {
-                continue;
-            }
-            if (received <= 0) {
-                result = -1;
-                break;
-            }
-            received_total += (size_t)received;
+        if (recv_all(socket_fd, buffer, chunk_size) < 0) {
+            result = -1;
+            break;
         }
-        if (result < 0) break;
 
         if (fwrite(buffer, 1, chunk_size, file) != chunk_size) {
             result = -1;
@@ -357,8 +371,8 @@ int recv_file(int socket_fd, const char *filepath, size_t size) {
         remaining -= chunk_size;
     }
 
-    if (fclose(file) != 0) {
-        result = -1;
-    }
+    int err = errno;
+    if (fclose(file) != 0 && result == 0) return -1;
+    if (result < 0) errno = err;
     return result;
 }

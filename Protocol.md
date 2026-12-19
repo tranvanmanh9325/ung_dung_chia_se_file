@@ -57,7 +57,7 @@ CODE MESSAGE [DATA]\r\n
 - `MESSAGE`: Thông báo kết quả.
 - `DATA`: Dữ liệu bổ sung nếu cần.
 
-Đối với dữ liệu dạng danh sách, Server gửi response header trước, sau đó truyền nội dung qua Data Connection.
+Đối với dữ liệu dạng danh sách, Server gửi response header và nội dung qua Control Connection.
 
 Đối với dữ liệu file, không dùng `\r\n` để xác định điểm kết thúc. Client và Server phải dựa vào kích thước file đã thống nhất.
 
@@ -735,24 +735,18 @@ Nếu tất cả điều kiện đều thỏa mãn, cập nhật `current_entry_
 **Request:**
 
 ```text
-LIST
-```
-
-Hoặc chỉ định thư mục:
-
-```text
-LIST <directory_id>
+LIST <group_id> <directory_id>
 ```
 
 **Quy trình xử lý:**
 
-1. Kiểm tra người dùng đã đăng nhập và đã chọn nhóm chưa.
-2. Nếu không truyền ID, sử dụng `current_entry_id` trong Session.
-3. Nếu `directory_id = 0`, liệt kê nội dung thư mục gốc của nhóm.
-4. Nếu khác `0`, kiểm tra entry tồn tại, thuộc nhóm hiện tại và có `type = 'DIRECTORY'`.
-5. Kiểm tra quyền truy cập.
-6. Lấy các entry con có cùng `group_id` và `parent_id` tương ứng.
-7. Trả danh sách qua Data Connection.
+1. Kiểm tra phiên đăng nhập và quyền thành viên của `group_id`.
+2. Dùng `directory_id = 0` cho gốc nhóm. ID khác `0` phải là thư mục thuộc nhóm đó.
+3. Trả danh sách trên Control Connection sau dòng `249 Directory Listed`. Mỗi entry dùng một dòng CRLF và danh sách kết thúc bằng dòng trống. Sắp thư mục trước file, rồi theo tên trong từng loại.
+
+```text
+id|name|type|size|uploaded_at|uploader_id
+```
 
 Mỗi entry trong danh sách nên có các trường:
 
@@ -761,6 +755,7 @@ Mỗi entry trong danh sách nên có các trường:
 | `id` | ID của file hoặc thư mục. |
 | `name` | Tên entry. |
 | `type` | Loại entry: `FILE` hoặc `DIRECTORY`. |
+| `size` | Số byte trên đĩa, bằng `0` với thư mục hoặc file thiếu. |
 | `uploaded_at` | Thời điểm tạo/upload. |
 | `uploader_id` | ID người tạo hoặc upload entry. |
 
@@ -768,7 +763,8 @@ Mỗi entry trong danh sách nên có các trường:
 
 - `249 Directory Listed`: Liệt kê thành công.
 - `526 Directory Not Found`: Không tìm thấy thư mục.
-- `534 Directory Access Denied`: Không có quyền truy cập.
+- `515 Group Access Denied`: Không có quyền truy cập nhóm.
+- `551 Group Not Found`: Không tìm thấy nhóm.
 - `500 Server Error`: Lỗi Server.
 
 ### 4.4. Tạo thư mục con
@@ -776,32 +772,33 @@ Mỗi entry trong danh sách nên có các trường:
 **Request:**
 
 ```text
-MKDIR <parent_directory_id> <directory_name>
+MKDIR <group_id> <parent_directory_id> <directory_name>
 ```
 
 Dùng `0` nếu tạo thư mục trong thư mục gốc:
 
 ```text
-MKDIR 0 <directory_name>
+MKDIR <group_id> 0 <directory_name>
 ```
 
 **Quy trình xử lý:**
 
-1. Kiểm tra người dùng đã đăng nhập và đã chọn nhóm chưa.
-2. Kiểm tra người dùng là thành viên của nhóm.
-3. Nếu `parent_directory_id != 0`, kiểm tra entry cha tồn tại, thuộc nhóm hiện tại và có `type = 'DIRECTORY'`.
-4. Kiểm tra tên thư mục hợp lệ.
+1. Kiểm tra người dùng đã đăng nhập.
+2. Kiểm tra người dùng là thành viên của `group_id`.
+3. Nếu `parent_directory_id != 0`, kiểm tra entry cha tồn tại, thuộc `group_id` và có `type = 'DIRECTORY'`.
+4. Kiểm tra tên thư mục hợp lệ. Tên file và thư mục là một đối số, tối đa 255 byte, không có dấu cách, ký tự điều khiển, `/`, `\` hoặc `|`.
 5. Kiểm tra tên đã được sử dụng trong cùng thư mục cha chưa.
 6. Tạo entry mới với `type = 'DIRECTORY'`, `group_id` của nhóm và `parent_id` tương ứng (`NULL` nếu ID cha là `0`).
 7. Tạo thư mục trong hệ thống lưu trữ và lưu `path` do Server quản lý.
 
 **Trả về:**
 
-- `240 Directory Created`: Tạo thư mục thành công.
+- `240 Directory Created <id>`: Tạo thư mục thành công và trả ID mới.
 - `526 Directory Not Found`: Không tìm thấy thư mục cha.
 - `528 Directory Already Exists`: Thư mục đã tồn tại.
 - `530 Invalid Directory Name`: Tên thư mục không hợp lệ.
-- `534 Directory Access Denied`: Không có quyền truy cập.
+- `515 Group Access Denied`: Không có quyền truy cập nhóm.
+- `551 Group Not Found`: Không tìm thấy nhóm.
 - `500 Server Error`: Lỗi Server.
 
 ### 4.5. Đổi tên thư mục
@@ -979,7 +976,7 @@ UPLOAD <group_id> <parent_id> <filename> <file_size>
 4. Kiểm tra parent thuộc `group_id` và có type `DIRECTORY` (hoặc là thư mục gốc của group đó khi `parent_id` bằng `0`).
 5. Kiểm tra file cùng tên đã tồn tại trong parent chưa.
 6. Server mở passive listener riêng cho transfer và gửi địa chỉ cùng port qua Control Connection.
-7. Client kết nối đến địa chỉ và port đó; Server chấp nhận Data Connection rồi gửi `260 Transfer Ready`.
+7. Client kết nối đến địa chỉ và port đó. Server chấp nhận Data Connection rồi gửi `260 Transfer Ready` và `261 Transfer Started <size>` qua Control Connection.
 8. Client truyền nội dung file qua Data Connection.
 9. Server ghi dữ liệu theo từng buffer, không nạp toàn bộ file vào RAM.
 10. Sau khi nhận đủ dữ liệu, tạo metadata file trong database.
@@ -989,7 +986,7 @@ UPLOAD <group_id> <parent_id> <filename> <file_size>
 
 - `260 Transfer Ready`: Sẵn sàng nhận file.
 - `264 Passive Data Connection Ready` kèm body sáu giá trị IP/port phân cách bằng `|`: Endpoint Data Connection riêng cho lệnh upload này.
-- `261 Transfer Started`: Bắt đầu upload.
+- `261 Transfer Started <size>`: Bắt đầu upload đúng số byte đã thông báo.
 - `252 File Upload Successful`: Upload thành công.
 - `551 Group Not Found`: Không tìm thấy nhóm.
 - `515 Group Access Denied`: Không có quyền truy cập nhóm.
@@ -997,7 +994,8 @@ UPLOAD <group_id> <parent_id> <filename> <file_size>
 - `536 File Size Invalid`: Kích thước file không hợp lệ.
 - `404 Storage Temporarily Unavailable`: Storage tạm thời không khả dụng.
 - `402 Transfer Interrupted`: Quá trình upload bị gián đoạn.
-- `540 Insufficient Storage`: Không đủ dung lượng lưu trữ.
+- `540 Insufficient Storage`: Dung lượng trống nhỏ hơn kích thước file cộng 16 MiB dự phòng, hoặc hết chỗ trong lúc ghi.
+- `406 Transfer Timeout`: Hết 60 giây chờ kết nối hoặc chờ I/O trên Data Connection.
 - `541 Transfer Size Mismatch`: Kích thước dữ liệu không khớp.
 - `500 Server Error`: Lỗi Server.
 
@@ -1018,7 +1016,7 @@ DOWNLOAD <entry_id>
 3. Kiểm tra người dùng có quyền truy cập nhóm chứa file không.
 4. Xác định kích thước file.
 5. Server mở passive listener riêng cho transfer và gửi địa chỉ cùng port qua Control Connection.
-6. Client kết nối đến địa chỉ và port đó; Server chấp nhận Data Connection rồi gửi `260 Transfer Ready`.
+6. Client kết nối đến địa chỉ và port đó. Server chấp nhận Data Connection rồi gửi `260 Transfer Ready` và `261 Transfer Started <size>` qua Control Connection.
 7. Server truyền nội dung file qua Data Connection.
 8. Sau khi truyền hoàn tất, gửi kết quả qua Control Connection và ghi log.
 
@@ -1026,11 +1024,12 @@ DOWNLOAD <entry_id>
 
 - `260 Transfer Ready`: Sẵn sàng gửi file.
 - `264 Passive Data Connection Ready` kèm body sáu giá trị IP/port phân cách bằng `|`: Endpoint Data Connection riêng cho lệnh download này.
-- `261 Transfer Started`: Bắt đầu download.
+- `261 Transfer Started <size>`: Bắt đầu download đúng số byte đã thông báo trên Data Connection.
 - `253 File Download Successful`: Download thành công.
 - `525 File Not Found`: Không tìm thấy file.
 - `515 Group Access Denied`: Không có quyền truy cập nhóm.
 - `402 Transfer Interrupted`: Quá trình download bị gián đoạn.
+- `406 Transfer Timeout`: Hết 60 giây chờ kết nối hoặc chờ I/O trên Data Connection.
 - `500 Server Error`: Lỗi Server.
 
 ### 5.3. Đổi tên file
@@ -1225,10 +1224,7 @@ Port được xác định bằng:
 port = p1 * 256 + p2
 ```
 
-Data Connection chỉ được sử dụng cho nội dung file của lệnh transfer đó. Commands và status responses tiếp tục qua Control Connection.
-
-- Truyền nội dung file upload.
-- Truyền nội dung file download.
+Data Connection chỉ mang đúng số byte của file, không có CRLF ở cuối. Server đóng Data Connection trước khi gửi kết quả qua Control Connection.
 
 ### 8.3. Truyền file có kích thước lớn
 
@@ -1257,7 +1253,7 @@ Client -> Server (Data Connection):
 Server -> Client (Control Connection):
 260 Transfer Ready
 
-Client -> Server (Control Connection):
+Server -> Client (Control Connection):
 261 Transfer Started 104857600
 
 Client -> Server (Data Connection):

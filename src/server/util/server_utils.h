@@ -29,6 +29,7 @@ int count_sessions(Session** head, pthread_mutex_t* session_mutex);
 
 // Data transfer
 int send_all(int socket_fd, const void* data, size_t length);
+int recv_all(int socket_fd, void* buffer, size_t length);
 int recv_until_terminator(int socket_fd, char* buffer, size_t capacity, const char* delimiter);
 
 // File transfer
