@@ -1,9 +1,8 @@
-#ifndef AUTH_HANDLERS_H
-#define AUTH_HANDLERS_H
-
+#include "../util/server_utils.h"
 #include <libpq-fe.h>
 #include <pthread.h>
-#include "../util/server_utils.h"
+#ifndef AUTH_HANDLERS_H
+#define AUTH_HANDLERS_H
 
 void handle_register(
     int client_fd,
@@ -20,12 +19,6 @@ void handle_login(
     const char* username,
     const char* password,
     PGconn* conn,
-    pthread_mutex_t* session_mutex
-);
-
-void handle_logout(
-    int client_fd,
-    Session** head,
     pthread_mutex_t* session_mutex
 );
 
@@ -53,4 +46,4 @@ void handle_change_password(
     pthread_mutex_t* session_mutex
 );
 
-#endif /* AUTH_HANDLERS_H */
+#endif
