@@ -8,9 +8,6 @@ typedef struct Session {
     int client_fd;
     long user_id;
     int logged_in;
-    int current_group_id;
-    int current_entry_id;
-    char current_dir[1024];
     
     struct Session* next;
 } Session;

@@ -4,6 +4,7 @@
 #include "../../common/constants.h"
 #include "group_handlers.h"
 #include "fs_commands.h"
+#include "auth_handlers.h"
 #include "../db/database.h"
 #include "../main.h"
 #include <stdio.h>
@@ -39,22 +40,50 @@ void* handle_client(void* arg) {
             continue;
         }
 
-        // Auth stub
-        if (strcmp(command, "LOGIN") == 0) {
-            
-        } else if (strcmp(command, "REGISTER") == 0) {
-
-        } else if (strcmp(command, "LOGOUT") == 0) {
-
+        // Authentication and account commands.
+        if (strcmp(command, "REGISTER") == 0 || strcmp(command, "LOGIN") == 0) {
+            char username[65] = {0};
+            char password[256] = {0};
+            char extra;
+            int parsed = sscanf(buf, "%31s %64s %255s %c", command,
+                                username, password, &extra);
+            if (parsed < 3) {
+                const char *error = parsed < 2
+                    ? "512 Username Missing\r\n\r\n"
+                    : "513 Password Missing\r\n\r\n";
+                send_all(client_fd, error, strlen(error));
+            } else if (strcmp(command, "REGISTER") == 0) {
+                handle_register(client_fd, &head, username, password, conn, &session_mutex);
+            } else {
+                handle_login(client_fd, &head, username, password, conn, &session_mutex);
+            }
+            continue;
+        }
+        if (strcmp(command, "LOGOUT") == 0) {
+            handle_logout(client_fd, &head, &session_mutex);
+            continue;
         }
 
-        // User stub
-        if (strcmp(command, "WHOAMI") == 0)  {
-
-        } else if (strcmp(command, "CHANGE_USERNAME") == 0) {
-
-        } else if (strcmp(command, "CHANGE_PASSWORD") == 0) {
-            
+        // User profile commands.
+        if (strcmp(command, "WHOAMI") == 0) {
+            handle_whoami(client_fd, &head, conn, &session_mutex);
+            continue;
+        }
+        if (strcmp(command, "CHANGE_USERNAME") == 0) {
+            char username[65] = {0};
+            char extra;
+            int parsed = sscanf(buf, "%31s %64s %c", command, username, &extra);
+            handle_update_username(client_fd, &head,
+                                   parsed >= 2 ? username : "", conn, &session_mutex);
+            continue;
+        }
+        if (strcmp(command, "CHANGE_PASSWORD") == 0) {
+            char password[256] = {0};
+            char extra;
+            int parsed = sscanf(buf, "%31s %255s %c", command, password, &extra);
+            handle_change_password(client_fd, &head,
+                                   parsed >= 2 ? password : "", conn, &session_mutex);
+            continue;
         }
 
         // Group-related commands

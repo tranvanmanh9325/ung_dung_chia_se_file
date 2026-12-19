@@ -40,7 +40,6 @@ void handle_update_username(
 void handle_change_password(
     int client_fd,
     Session** head,
-    const char* old_password,
     const char* new_password,
     PGconn* conn,
     pthread_mutex_t* session_mutex
