@@ -10,6 +10,23 @@
 #include "../../common/constants.h"
 #include "client_utils.h"
 
+static int recv_all(int fd, void *buffer, size_t length)
+{
+    char *ptr = buffer;
+    size_t total = 0;
+    while (total < length) {
+        ssize_t n = recv(fd, ptr + total, length - total, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return -1;
+        if (!n) {
+            errno = ECONNRESET;
+            return -1;
+        }
+        total += (size_t)n;
+    }
+    return 0;
+}
+
 int open_passive_connection(int control_fd)
 {
     char response[128];
