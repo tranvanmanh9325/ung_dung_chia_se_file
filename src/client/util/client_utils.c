@@ -1,178 +1,213 @@
+#include "client_utils.h"
+
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <errno.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <ctype.h>
 #include <sys/socket.h>
-#include <arpa/inet.h>
-#include <pthread.h>
-#include <errno.h>
-#include "../../common/constants.h"
-#include "client_utils.h"
+#include <unistd.h>
 
-int send_all(int socket_fd, const void *data, size_t length) {
-    const char *ptr = (const char *)data;
-    size_t total_sent = 0;
+#include "../../common/protocol.h"
 
-    while (total_sent < length) {
-        ssize_t sent = send(socket_fd, ptr + total_sent, length - total_sent, 0);
-
-        if (sent < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-
-        if (sent == 0) {
-            return -1;
-        }
-
-        total_sent += sent;
+void client_trim(char *str)
+{
+    if (str == NULL) {
+        return;
     }
 
-    return 0;
-}
-
-int recv_all(int socket_fd, void *buffer, size_t length) {
-    char *ptr = (char *)buffer;
-    size_t total_received = 0;
-
-    while (total_received < length) {
-        ssize_t received = recv(socket_fd, ptr + total_received, length - total_received, 0);
-
-        if (received < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-
-        if (received == 0) {
-            return -1;
-        }
-
-        total_received += received;
+    size_t len = strlen(str);
+    while (len > 0 && isspace((unsigned char)str[len - 1])) {
+        str[--len] = '\0';
     }
 
-    return 0;
+    char *start = str;
+    while (*start != '\0' && isspace((unsigned char)*start)) {
+        start++;
+    }
+    if (start != str) {
+        memmove(str, start, strlen(start) + 1);
+    }
 }
 
-int send_file(int socket_fd, const char *filepath, size_t size) {
-    if (filepath == NULL) {
-        errno = EINVAL;
+bool client_prompt(const char *label, char *buf, size_t size)
+{
+    if (buf == NULL || size == 0) {
+        return false;
+    }
+    printf("%s", label);
+    fflush(stdout);
+    if (fgets(buf, (int)size, stdin) == NULL) {
+        return false;
+    }
+    client_trim(buf);
+    return true;
+}
+
+int client_connect_tcp(const char *host, uint16_t port)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        perror("socket");
         return -1;
     }
 
-    FILE *file = fopen(filepath, "rb");
-    if (file == NULL) {
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+
+    if (inet_pton(AF_INET, host, &addr.sin_addr) <= 0) {
+        fprintf(stderr, "Invalid IPv4 address: %s\n", host);
+        close(fd);
         return -1;
     }
 
-    unsigned char buffer[BUFFER_SIZE * 4];
-    size_t remaining = size;
-    int result = 0;
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        perror("connect");
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
 
-    while (remaining > 0) {
-        size_t chunk_size = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
-        size_t bytes_read = fread(buffer, 1, chunk_size, file);
-        if (bytes_read != chunk_size) {
-            if (ferror(file) == 0) {
-                errno = EIO; /* The file ended before the requested size. */
+int client_parse_code(const char *resp_line)
+{
+    if (resp_line == NULL || strlen(resp_line) < 3) {
+        return -1;
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (!isdigit((unsigned char)resp_line[i])) {
+            return -1;
+        }
+    }
+    char buf[4] = { resp_line[0], resp_line[1], resp_line[2], '\0' };
+    return atoi(buf);
+}
+
+int client_send_and_read(ClientSession *sess, const char *cmd_line, char *resp_buf, size_t resp_size)
+{
+    if (sess == NULL || cmd_line == NULL || resp_buf == NULL || resp_size == 0) {
+        return -1;
+    }
+
+    size_t len = strlen(cmd_line);
+    if (net_send_all(sess->socket_fd, cmd_line, len) != (ssize_t)len) {
+        fprintf(stderr, "Failed to send command to server.\n");
+        return -1;
+    }
+
+    int rc = net_read_line_blocking(sess->socket_fd, &sess->stream, resp_buf, resp_size);
+    return (rc <= 0) ? 0 : 1;
+}
+
+/* Gui lenh PASV, doc port p1*256+p2 va mo ket noi TCP thu hai (Data Connection) */
+int client_open_pasv_data(ClientSession *sess)
+{
+    char resp[PROTO_MAX_LINE_LEN];
+    if (client_send_and_read(sess, "PASV\r\n", resp, sizeof(resp)) <= 0) {
+        return -1;
+    }
+
+    unsigned int h1, h2, h3, h4, p1, p2;
+    if (sscanf(resp, "227 Entering Passive Mode (%u,%u,%u,%u,%u,%u)",
+               &h1, &h2, &h3, &h4, &p1, &p2) != 6) {
+        printf("<< %s\n", resp);
+        return -1;
+    }
+
+    return client_connect_tcp(sess->server_host, (uint16_t)(p1 * 256U + p2));
+}
+
+int client_read_data_to_buffer(int data_fd, char **out_buf, size_t *out_len)
+{
+    if (data_fd < 0 || out_buf == NULL || out_len == NULL) {
+        return -1;
+    }
+
+    size_t cap = 4096, len = 0;
+    char *buf = malloc(cap);
+    if (buf == NULL) {
+        return -1;
+    }
+
+    for (;;) {
+        if (len + 4096 + 1 > cap) {
+            cap *= 2;
+            char *grown = realloc(buf, cap);
+            if (grown == NULL) {
+                free(buf);
+                return -1;
             }
-            result = -1;
+            buf = grown;
+        }
+        ssize_t n = recv(data_fd, buf + len, 4096, 0);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
             break;
         }
-
-        if (send_all(socket_fd, buffer, bytes_read) < 0) {
-            result = -1;
-            break;
-        }
-        remaining -= bytes_read;
+        len += (size_t)n;
     }
 
-    if (fclose(file) != 0) {
-        result = -1;
-    }
-    return result;
+    buf[len] = '\0';
+    *out_buf = buf;
+    *out_len = len;
+    return 0;
 }
 
-int recv_file(int socket_fd, const char *filepath, size_t size) {
-    if (filepath == NULL) {
-        errno = EINVAL;
-        return -1;
+int client_exec_simple(ClientSession *sess, const char *cmd_line)
+{
+    char resp[PROTO_MAX_LINE_LEN];
+    if (client_send_and_read(sess, cmd_line, resp, sizeof(resp)) <= 0) {
+        return 1;
     }
-
-    FILE *file = fopen(filepath, "wb");
-    if (file == NULL) {
-        return -1;
-    }
-
-    unsigned char buffer[BUFFER_SIZE * 4];
-    size_t remaining = size;
-    int result = 0;
-
-    while (remaining > 0) {
-        size_t chunk_size = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
-        if (recv_all(socket_fd, buffer, chunk_size) < 0) {
-            result = -1;
-            break;
-        }
-
-        if (fwrite(buffer, 1, chunk_size, file) != chunk_size) {
-            result = -1;
-            break;
-        }
-        remaining -= chunk_size;
-    }
-
-    if (fclose(file) != 0) {
-        result = -1;
-    }
-    return result;
+    printf("<< %s\n", resp);
+    return 0;
 }
 
-int recv_until_terminator(
-    int socket_fd,
-    char* buffer,
-    size_t capacity,
-    const char *delimiter
-) {
-    if (buffer == NULL || delimiter == NULL || capacity < 2)
-        return -1;
-
-    char *ptr = (char *)buffer;
-    size_t total_received = 0;
-    size_t delimiter_length = strlen(delimiter);
-
-    if (delimiter_length == 0 || delimiter_length >= capacity)
-        return -1;
-
-    while (total_received < capacity - 1) {
-        ssize_t received = recv(
-            socket_fd,
-            ptr + total_received,
-            1,
-            0
-        );
-
-        if (received < 0) {
-            if (errno == EINTR)
-                continue;
-            return -1;
+int client_run_pasv_list(ClientSession *sess, const char *cmd_line, const char *header)
+{
+    int dfd = client_open_pasv_data(sess);
+    char resp[PROTO_MAX_LINE_LEN];
+    if (client_send_and_read(sess, cmd_line, resp, sizeof(resp)) <= 0) {
+        if (dfd >= 0) {
+            close(dfd);
         }
-
-        if (received == 0)
-            return -1;
-
-        total_received++;
-
-        if (total_received >= delimiter_length &&
-            memcmp(ptr + total_received - delimiter_length,
-                delimiter, delimiter_length) == 0) {
-
-            total_received -= delimiter_length;
-            ptr[total_received] = '\0';
-
-            return 0;
-        }
+        return 1;
     }
 
-    ptr[total_received] = '\0';
-    return -1;
+    if (client_parse_code(resp) != RESP_TRANSFER_READY) {
+        if (dfd >= 0) {
+            close(dfd);
+        }
+        printf("<< %s\n", resp);
+        return 0;
+    }
+
+    char *data = NULL;
+    size_t len = 0;
+    if (dfd >= 0) {
+        (void)client_read_data_to_buffer(dfd, &data, &len);
+        close(dfd);
+    }
+
+    if (net_read_line_blocking(sess->socket_fd, &sess->stream, resp, sizeof(resp)) <= 0) {
+        free(data);
+        return 1;
+    }
+    printf("<< %s\n", resp);
+    if (data != NULL && len > 0) {
+        if (header != NULL) {
+            printf("%s\n", header);
+        }
+        printf("%s", data);
+    } else if (header != NULL) {
+        puts("(empty)");
+    }
+    free(data);
+    return 0;
 }

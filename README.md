@@ -31,7 +31,6 @@ sudo apt install libsodium-dev
 Trong MacOS sử dụng Homebrew
 ```sh
 brew install libsodium
-brew install libpq
 ```
 
 ## PostgreSQL cho test trên WSL

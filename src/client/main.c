@@ -1,444 +1,188 @@
-#include "util/client_utils.h"
-
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <arpa/inet.h>
 #include <unistd.h>
-#include <sys/stat.h>
-#include <errno.h>
 
-#define BUFFER_SIZE 1024
-#define SERVER_IP "127.0.0.1"
-#define SERVER_PORT 8001
+#include "../common/protocol.h"
+#include "handlers/client_handler.h"
+#include "util/client_utils.h"
 
-int main(void) {
-    int socket_fd;
-    struct sockaddr_in server_addr;
+static void print_usage(const char *prog)
+{
+    printf("Usage: %s [--host <ip>] [--port <port>] [--version]\n", prog);
+}
 
-    ClientSession session = {0};
+static void print_menu_help(void)
+{
+    puts("=== FileShare Client Menu ===");
+    puts("[Auth]");
+    puts("  1  | REGISTER <user> <pass>          2  | LOGIN <user> <pass>");
+    puts("  3  | WHOAMI                          4  | CHANGE_PASSWORD <old> <new>");
+    puts("  5  | LOGOUT                          0  | QUIT");
+    puts("[Groups]");
+    puts("  6  | GROUP_CREATE <name>             7  | GROUP_LIST (my groups)");
+    puts("  8  | GROUP_LIST ALL                  9  | GROUP_SELECT <group_id>");
+    puts("  10 | GROUP_INFO <group_id>           11 | MEMBER_LIST <group_id>");
+    puts("  12 | GROUP_JOIN <group_id>           13 | REQUEST_LIST <group_id>");
+    puts("  14 | REQUEST_PROCESS <gid> <uid> <ACCEPT|REJECT>");
+    puts("  15 | INVITE <gid> <uid>              16 | INVITE_LIST");
+    puts("  17 | INVITE_PROCESS <gid> <ACCEPT|REJECT>");
+    puts("  18 | GROUP_LEAVE <group_id>          19 | GROUP_REMOVE <gid> <uid>");
+    puts("[Directories & Files]");
+    puts("  20 | PWD                             21 | CWD <dir_id>");
+    puts("  22 | LIST [dir_id]                   23 | MKDIR <parent_id> <name>");
+    puts("  24 | RENAME_DIR <dir_id> <new_name>  25 | RMDIR <dir_id>");
+    puts("  26 | COPY_DIR <src_id> <dst_id>      27 | MOVE_DIR <src_id> <dst_id>");
+    puts("  28 | UPLOAD <local_path> [name]      29 | DOWNLOAD <file_id> <local_path>");
+    puts("  30 | RENAME <file_id> <new_name>     31 | DELETE <file_id>");
+    puts("  32 | COPY <file_id> <dst_dir_id>     33 | MOVE <file_id> <dst_dir_id>");
+    puts("Type 'help' for this menu, or enter any raw protocol command directly.");
+}
 
-    char input[BUFFER_SIZE];
-    char command[BUFFER_SIZE];
-    char response[BUFFER_SIZE];
+static int dispatch_shortcut_or_raw(ClientSession *sess, const char *input)
+{
+    if (strcmp(input, "help") == 0 || strcmp(input, "?") == 0) {
+        print_menu_help();
+        return 0;
+    }
+    if (strcmp(input, "0") == 0) return client_handle_quit(sess);
+    if (strcmp(input, "1") == 0) return client_handle_register(sess);
+    if (strcmp(input, "2") == 0) return client_handle_login(sess);
+    if (strcmp(input, "3") == 0) return client_handle_whoami(sess);
+    if (strcmp(input, "4") == 0) return client_handle_change_password(sess);
+    if (strcmp(input, "5") == 0) return client_handle_logout(sess);
+    if (strcmp(input, "6") == 0) return client_handle_group_create(sess);
+    if (strcmp(input, "7") == 0) return client_handle_group_list(sess, false);
+    if (strcmp(input, "8") == 0) return client_handle_group_list(sess, true);
+    if (strcmp(input, "9") == 0) return client_handle_group_select(sess);
+    if (strcmp(input, "10") == 0) return client_handle_group_info(sess);
+    if (strcmp(input, "11") == 0) return client_handle_member_list(sess);
+    if (strcmp(input, "12") == 0) return client_handle_group_join(sess);
+    if (strcmp(input, "13") == 0) return client_handle_request_list(sess);
+    if (strcmp(input, "14") == 0) return client_handle_request_process(sess);
+    if (strcmp(input, "15") == 0) return client_handle_invite(sess);
+    if (strcmp(input, "16") == 0) return client_handle_invite_list(sess);
+    if (strcmp(input, "17") == 0) return client_handle_invite_process(sess);
+    if (strcmp(input, "18") == 0) return client_handle_group_leave(sess);
+    if (strcmp(input, "19") == 0) return client_handle_group_remove(sess);
+    if (strcmp(input, "20") == 0) return client_handle_pwd(sess);
+    if (strcmp(input, "21") == 0) return client_handle_cwd(sess);
+    if (strcmp(input, "22") == 0) return client_handle_list(sess, NULL);
+    if (strcmp(input, "23") == 0) return client_handle_mkdir(sess);
+    if (strcmp(input, "24") == 0) return client_handle_rename_dir(sess);
+    if (strcmp(input, "25") == 0) return client_handle_rmdir(sess);
+    if (strcmp(input, "26") == 0) return client_handle_copy_dir(sess);
+    if (strcmp(input, "27") == 0) return client_handle_move_dir(sess);
+    if (strcmp(input, "28") == 0) return client_handle_upload(sess, NULL, NULL);
+    if (strcmp(input, "29") == 0) return client_handle_download(sess, NULL, NULL);
+    if (strcmp(input, "30") == 0) return client_handle_rename_file(sess);
+    if (strcmp(input, "31") == 0) return client_handle_delete_file(sess);
+    if (strcmp(input, "32") == 0) return client_handle_copy_file(sess);
+    if (strcmp(input, "33") == 0) return client_handle_move_file(sess);
 
-    // ==================== CONNECT ====================
-
-    socket_fd = socket(AF_INET, SOCK_STREAM, 0);
-
-    if (socket_fd < 0) {
-        perror("socket");
-        return EXIT_FAILURE;
+    /* Automated PASV handling for raw UPLOAD / DOWNLOAD / LIST commands */
+    proto_command_t parsed;
+    if (proto_parse_line(input, &parsed) == 0) {
+        if (strcmp(parsed.cmd, "UPLOAD") == 0 && parsed.argc >= 1 && parsed.argc <= 2) {
+            return client_handle_upload(sess, parsed.argv[0], parsed.argc == 2 ? parsed.argv[1] : NULL);
+        }
+        if (strcmp(parsed.cmd, "DOWNLOAD") == 0 && parsed.argc == 2) {
+            return client_handle_download(sess, parsed.argv[0], parsed.argv[1]);
+        }
+        if (strcmp(parsed.cmd, "LIST") == 0 && parsed.argc <= 1) {
+            return client_handle_list(sess, parsed.argc == 1 ? parsed.argv[0] : NULL);
+        }
     }
 
-    memset(&server_addr, 0, sizeof(server_addr));
+    char cmd_line[PROTO_MAX_LINE_LEN];
+    char resp[PROTO_MAX_LINE_LEN];
+    if (strlen(input) + 3 > sizeof(cmd_line)) {
+        fprintf(stderr, "Command too long.\n");
+        return 0;
+    }
+    snprintf(cmd_line, sizeof(cmd_line), "%s\r\n", input);
+    if (client_send_and_read(sess, cmd_line, resp, sizeof(resp)) <= 0) {
+        puts("Server closed connection.");
+        return 1;
+    }
+    printf("<< %s\n", resp);
+    int code = client_parse_code(resp);
+    if (code == RESP_DISCONNECTED || code == RESP_SESSION_EXPIRED) {
+        return 1;
+    }
+    return 0;
+}
 
-    server_addr.sin_family = AF_INET;
-    server_addr.sin_port = htons(SERVER_PORT);
+int main(int argc, char **argv)
+{
+    const char *host = "127.0.0.1";
+    uint16_t port = PROTO_DEFAULT_PORT;
 
-    if (inet_pton(AF_INET, SERVER_IP,
-                  &server_addr.sin_addr) != 1) {
-        fprintf(stderr, "Invalid server IP.\n");
-        close(socket_fd);
-        return EXIT_FAILURE;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--version") == 0) {
+            return puts("FileShare client") == EOF;
+        } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            print_usage(argv[0]);
+            return 0;
+        } else if (strcmp(argv[i], "--host") == 0 && i + 1 < argc) {
+            host = argv[++i];
+        } else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
+            port = (uint16_t)atoi(argv[++i]);
+        } else {
+            fprintf(stderr, "Unknown or incomplete option: %s\n", argv[i]);
+            print_usage(argv[0]);
+            return 1;
+        }
     }
 
-    if (connect(socket_fd, (struct sockaddr*)&server_addr,
-                sizeof(server_addr)) < 0) {
-        perror("connect");
-        close(socket_fd);
-        return EXIT_FAILURE;
+    int fd = client_connect_tcp(host, port);
+    if (fd < 0) {
+        return 1;
     }
 
-    session.socket_fd = socket_fd;
+    ClientSession sess;
+    memset(&sess, 0, sizeof(sess));
+    sess.socket_fd = fd;
+    snprintf(sess.server_host, sizeof(sess.server_host), "%s", host);
+    snprintf(sess.current_dir, sizeof(sess.current_dir), "/");
+    net_stream_init(&sess.stream);
 
-    printf("Connected to server.\n");
+    char resp[PROTO_MAX_LINE_LEN];
+    int rc = net_read_line_blocking(fd, &sess.stream, resp, sizeof(resp));
+    if (rc <= 0) {
+        fprintf(stderr, "Server closed connection unexpectedly.\n");
+        close(fd);
+        return 1;
+    }
+    printf("<< %s\n", resp);
 
-    // ==================== LOGIN SCREEN ====================
+    print_menu_help();
 
-    while (!session.logged_in) {
-        printf("\n========== LOGIN ==========\n");
-        printf("Login as user: ");
+    char input[PROTO_MAX_LINE_LEN - 4];
+    for (;;) {
+        if (sess.logged_in) {
+            printf("fileshare(%s@g%ld:%s)> ",
+                   sess.username, sess.current_group_id, sess.current_dir);
+        } else {
+            printf("fileshare> ");
+        }
         fflush(stdout);
 
         if (fgets(input, sizeof(input), stdin) == NULL) {
-            goto cleanup;
-        }
-
-        char* end;
-        errno = 0;
-
-        long user_id = strtol(input, &end, 10);
-
-        if (errno != 0 || end == input ||
-            (*end != '\n' && *end != '\0') || user_id <= 0) {
-            printf("Invalid user ID.\n");
-            continue;
-        }
-
-        snprintf(command, sizeof(command),
-                 "LOGIN %ld\r\n", user_id);
-
-        if (send_all(socket_fd, command, strlen(command)) < 0) {
-            goto cleanup;
-        }
-
-        if (recv_until_terminator(socket_fd, response,
-                                  sizeof(response), "\r\n\r\n") < 0) {
-            goto cleanup;
-        }
-
-        printf("%s\n", response);
-
-        if (strncmp(response, "211", 3) == 0) {
-            session.user_id = user_id;
-            session.logged_in = 1;
-        }
-    }
-
-    // ==================== MAIN MENU ====================
-
-    while (1) {
-        printf("\n========== FILE SHARING ==========\n");
-        printf("Logged in as user: %ld\n", session.user_id);
-        printf("----------------------------------\n");
-        printf("1. Get groups you are in\n");
-        printf("2. Search groups\n");
-        printf("3. Get invites you received\n");
-        printf("4. Get requests you sent\n");
-        printf("5. Download file\n");
-        printf("6. Upload file\n");
-        printf("0. Exit\n");
-        printf("==================================\n");
-        printf("Enter your choice: ");
-        fflush(stdout);
-
-        if (fgets(input, sizeof(input), stdin) == NULL) {
+            (void)client_handle_quit(&sess);
             break;
         }
-
-        int choice = atoi(input);
-
-        command[0] = '\0';
-
-        switch (choice) {
-
-            // ==================== GROUP LIST ====================
-
-            case 1: {
-                // Currently returns all groups on the server.
-                snprintf(command, sizeof(command),
-                         "GROUP_LIST\r\n");
-
-                break;
-            }
-
-            // ==================== SEARCH GROUP ====================
-
-            case 2: {
-                char keyword[64];
-
-                printf("Enter group keyword: ");
-                fflush(stdout);
-
-                if (fgets(keyword, sizeof(keyword), stdin) == NULL) {
-                    goto cleanup;
-                }
-
-                keyword[strcspn(keyword, "\r\n")] = '\0';
-
-                // Server expects a single word.
-                if (keyword[0] == '\0' ||
-                    strpbrk(keyword, " \t") != NULL) {
-                    printf("Enter a single-word keyword.\n");
-                    continue;
-                }
-
-                snprintf(command, sizeof(command),
-                         "SEARCH_GROUP %s\r\n", keyword);
-
-                break;
-            }
-
-            // ==================== INVITE LIST ====================
-
-            case 3: {
-                snprintf(command, sizeof(command),
-                         "INVITE_LIST\r\n");
-
-                break;
-            }
-
-            // ==================== REQUEST LIST ====================
-
-            case 4: {
-                long group_id;
-
-                printf("Enter group ID: ");
-
-                if (fgets(input, sizeof(input), stdin) == NULL) {
-                    goto cleanup;
-                }
-
-                if (sscanf(input, "%ld", &group_id) != 1 ||
-                    group_id <= 0) {
-                    printf("Invalid group ID.\n");
-                    continue;
-                }
-
-                // Current server requires a group ID.
-                snprintf(command, sizeof(command),
-                         "REQUEST_LIST %ld\r\n", group_id);
-
-                break;
-            }
-
-            // ==================== DOWNLOAD ====================
-
-            case 5: {
-                long entry_id;
-                char filepath[BUFFER_SIZE];
-                size_t filesize;
-
-                printf("Enter file ID: ");
-
-                if (fgets(input, sizeof(input), stdin) == NULL) {
-                    goto cleanup;
-                }
-
-                if (sscanf(input, "%ld", &entry_id) != 1 ||
-                    entry_id <= 0) {
-                    printf("Invalid file ID.\n");
-                    continue;
-                }
-
-                printf("Save as (local path): ");
-                fflush(stdout);
-
-                if (fgets(filepath, sizeof(filepath), stdin) == NULL) {
-                    goto cleanup;
-                }
-
-                filepath[strcspn(filepath, "\r\n")] = '\0';
-
-                if (filepath[0] == '\0') {
-                    printf("Invalid file path.\n");
-                    continue;
-                }
-
-                snprintf(command, sizeof(command),
-                         "DOWNLOAD %ld\r\n", entry_id);
-
-                if (send_all(socket_fd, command,
-                             strlen(command)) < 0) {
-                    goto cleanup;
-                }
-
-                // Receive 260.
-                if (recv_until_terminator(socket_fd, response,
-                        sizeof(response), "\r\n\r\n") < 0) {
-                    goto cleanup;
-                }
-
-                printf("%s\n", response);
-
-                if (strncmp(response, "260", 3) != 0) {
-                    continue;
-                }
-
-                // Receive 261 with file size.
-                if (recv_until_terminator(socket_fd, response,
-                        sizeof(response), "\r\n\r\n") < 0) {
-                    goto cleanup;
-                }
-
-                printf("%s\n", response);
-
-                if (sscanf(response, "261 Transfer Started %zu",
-                           &filesize) != 1) {
-                    printf("Invalid download response.\n");
-                    goto cleanup;
-                }
-
-                // Receive exactly filesize bytes and save locally.
-                if (recv_file(socket_fd, filepath, filesize) < 0) {
-                    printf("Download failed.\n");
-                    goto cleanup;
-                }
-
-                // Consume trailing CRLF after file bytes.
-                char terminator[2];
-
-                if (recv_all(socket_fd, terminator, 2) < 0) {
-                    goto cleanup;
-                }
-
-                if (memcmp(terminator, "\r\n", 2) != 0) {
-                    printf("Invalid file terminator.\n");
-                    goto cleanup;
-                }
-
-                // Receive final 253.
-                if (recv_until_terminator(socket_fd, response,
-                        sizeof(response), "\r\n\r\n") < 0) {
-                    goto cleanup;
-                }
-
-                printf("%s\n", response);
-
-                if (strncmp(response, "253", 3) == 0) {
-                    printf("File saved to: %s\n", filepath);
-                }
-
-                continue;
-            }
-
-            // ==================== UPLOAD ====================
-
-            case 6: {
-                long group_id;
-                long parent_id;
-                char filepath[BUFFER_SIZE];
-                struct stat file_stat;
-
-                printf("Enter group ID: ");
-
-                if (fgets(input, sizeof(input), stdin) == NULL) {
-                    goto cleanup;
-                }
-
-                if (sscanf(input, "%ld", &group_id) != 1 ||
-                    group_id <= 0) {
-                    printf("Invalid group ID.\n");
-                    continue;
-                }
-
-                printf("Enter parent directory ID (0 for root): ");
-
-                if (fgets(input, sizeof(input), stdin) == NULL) {
-                    goto cleanup;
-                }
-
-                if (sscanf(input, "%ld", &parent_id) != 1 ||
-                    parent_id < 0) {
-                    printf("Invalid directory ID.\n");
-                    continue;
-                }
-
-                printf("Enter local file path: ");
-                fflush(stdout);
-
-                if (fgets(filepath, sizeof(filepath), stdin) == NULL) {
-                    goto cleanup;
-                }
-
-                filepath[strcspn(filepath, "\r\n")] = '\0';
-
-                if (stat(filepath, &file_stat) < 0) {
-                    perror("stat");
-                    continue;
-                }
-
-                if (!S_ISREG(file_stat.st_mode) ||
-                    file_stat.st_size < 0) {
-                    printf("Not a regular file.\n");
-                    continue;
-                }
-
-                // Extract filename from path.
-                const char* filename = strrchr(filepath, '/');
-
-                filename = filename ? filename + 1 : filepath;
-
-                // Server uses %s to parse the filename.
-                if (filename[0] == '\0' ||
-                    strpbrk(filename, " \t") != NULL) {
-                    printf("Filename cannot contain spaces.\n");
-                    continue;
-                }
-
-                size_t filesize = (size_t)file_stat.st_size;
-
-                int len = snprintf(command, sizeof(command),
-                                   "UPLOAD %ld %ld %s %zu\r\n",
-                                   group_id, parent_id,
-                                   filename, filesize);
-
-                if (len < 0 || (size_t)len >= sizeof(command)) {
-                    printf("Upload command too long.\n");
-                    continue;
-                }
-
-                if (send_all(socket_fd, command, strlen(command)) < 0) {
-                    goto cleanup;
-                }
-
-                // Receive 260.
-                if (recv_until_terminator(socket_fd, response,
-                        sizeof(response), "\r\n\r\n") < 0) {
-                    goto cleanup;
-                }
-
-                printf("%s\n", response);
-
-                if (strncmp(response, "260", 3) != 0) {
-                    continue;
-                }
-
-                // Receive 261.
-                if (recv_until_terminator(socket_fd, response,
-                        sizeof(response), "\r\n\r\n") < 0) {
-                    goto cleanup;
-                }
-
-                printf("%s\n", response);
-
-                if (strncmp(response, "261", 3) != 0) {
-                    goto cleanup;
-                }
-
-                // Send exactly filesize bytes.
-                if (send_file(socket_fd, filepath, filesize) < 0) {
-                    printf("Upload failed.\n");
-                    goto cleanup;
-                }
-
-                // Receive final 252.
-                if (recv_until_terminator(socket_fd, response,
-                        sizeof(response), "\r\n\r\n") < 0) {
-                    goto cleanup;
-                }
-
-                printf("%s\n", response);
-
-                continue;
-            }
-
-            case 0:
-                goto cleanup;
-
-            default:
-                printf("Invalid choice.\n");
-                continue;
+        client_trim(input);
+        if (input[0] == '\0') {
+            continue;
         }
-
-        // Shared request/response handling for options 1–4.
-        if (send_all(socket_fd, command, strlen(command)) < 0) {
-            goto cleanup;
+        if (dispatch_shortcut_or_raw(&sess, input) != 0) {
+            break;
         }
-
-        if (recv_until_terminator(socket_fd, response,
-                sizeof(response), "\r\n\r\n") < 0) {
-            goto cleanup;
-        }
-
-        printf("%s\n", response);
     }
 
-cleanup:
-    close(socket_fd);
-    printf("Disconnected from server.\n");
-
-    return EXIT_SUCCESS;
+    close(fd);
+    return 0;
 }

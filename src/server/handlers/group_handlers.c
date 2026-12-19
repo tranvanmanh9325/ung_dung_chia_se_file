@@ -1,1047 +1,557 @@
-#include "group_handlers.h"
-#include "../util/server_utils.h"
-#include "../db/repository/group_repo.h"
-#include "../db/repository/request_repo.h"
-#include "../db/repository/invite_repo.h"
-#include "../db/repository/user_repo.h"
-#include "../db/repository/models.h"
-#include "../../common/constants.h"
+#define _POSIX_C_SOURCE 200809L
+#include "client_handler.h"
+
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdio.h>
-#include <stdbool.h>
-#include <libpq-fe.h>
-#include <pthread.h>
-#include <errno.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <stdbool.h>
-#include <unistd.h>
+#include <strings.h>
 
-// ================================
-// GROUP RELATED HANDLERS
-// ================================
-void handle_see_all_groups(
-    int client_fd,
-    Session** head,
-    PGconn* conn,
-    pthread_mutex_t* session_mutex
-) {
-    char response[BUFFER_SIZE];
+#include "../../common/net_io.h"
+#include "../db/repository/group_repo.h"
+#include "../db/repository/invite_repo.h"
+#include "../db/repository/request_repo.h"
+#include "../db/repository/user_repo.h"
+#include "../util/authz.h"
+#include "../util/logger.h"
+#include "../util/server_utils.h"
 
-    response[0] = '\0';
+static int parse_action_word(const char *arg, const char **out_status)
+{
+    if (arg == NULL || out_status == NULL) {
+        return -1;
+    }
+    if (strcasecmp(arg, "ACCEPT") == 0 || strcasecmp(arg, "ACCEPTED") == 0) {
+        *out_status = "ACCEPTED";
+        return 0;
+    }
+    if (strcasecmp(arg, "REJECT") == 0 || strcasecmp(arg, "REJECTED") == 0) {
+        *out_status = "REJECTED";
+        return 0;
+    }
+    return -1;
+}
 
-    Session* session = get_session(head, client_fd, session_mutex);
-
-    if (session == NULL) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        printf("[SERVER] Session is null.\n");
-        return;
+int handle_group_create(ServerContext *ctx, Session *s, const proto_command_t *cmd)
+{
+    if (cmd->argc == 0) {
+        return reply_and_log(s, LOG_WARN, "GROUP_CREATE", 0, 0,
+                             RESP_GROUP_NAME_MISSING, "Group Name Missing", NULL);
+    }
+    if (cmd->argc != 1) {
+        return net_send_response(s->control_fd, RESP_INVALID_SYNTAX, "Invalid Syntax", NULL), 0;
     }
 
-    if (!session->logged_in) {
-        strcpy(response, "515 User Not Authenticated\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    const char *name = cmd->argv[0];
+    if (strlen(name) >= 64 || !authz_is_safe_name(name)) {
+        net_send_response(s->control_fd, RESP_INVALID_SYNTAX, "Invalid Syntax", "Invalid group name");
+        return 0;
     }
 
-    long user_id = session->user_id;
+    /* Tao nhom trong DB va tao thu muc luu tru vat ly root/<group_id> */
+    long gid = create_group(ctx->db, name, s->user_id);
+    if (gid <= 0) {
+        return reply_and_log(s, LOG_ERROR, "GROUP_CREATE", 0, 0,
+                             RESP_SERVER_ERROR, "Server Error", NULL);
+    }
 
-    Group* groups = NULL;
+    char disk_dir[1024];
+    if (fs_build_group_root_disk_path(ctx->storage_root, gid, disk_dir, sizeof(disk_dir)) != 0 ||
+        fs_mkdir_p(disk_dir) != 0) {
+        delete_group(ctx->db, gid, s->user_id);
+        return reply_and_log(s, LOG_ERROR, "GROUP_CREATE", gid, gid,
+                             RESP_SERVER_ERROR, "Server Error", NULL);
+    }
+
+    char data[600];
+    snprintf(data, sizeof(data), "id=%ld name=%s", gid, name);
+    return reply_and_log(s, LOG_INFO, "GROUP_CREATE", gid, gid,
+                         RESP_GROUP_CREATED, "Creation Successful", data);
+}
+
+int handle_group_list(ServerContext *ctx, Session *s, const proto_command_t *cmd)
+{
+    bool list_all = false;
+    if (cmd->argc == 1 && strcasecmp(cmd->argv[0], "ALL") == 0) {
+        list_all = true;
+    } else if (cmd->argc != 0) {
+        net_send_response(s->control_fd, RESP_INVALID_SYNTAX, "Invalid Syntax", NULL);
+        return 0;
+    }
+
+    Group *groups = NULL;
     int count = 0;
-    int result = get_all_groups_of_user(conn, user_id, &groups, &count);
-
-    if (result < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        printf("[SERVER] DB function get_all_groups_of_user() failed.\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    int rc = list_all ? list_all_groups(ctx->db, &groups, &count)
+                      : list_groups_of_user(ctx->db, s->user_id, &groups, &count);
+    if (rc != 0) {
+        return reply_and_log(s, LOG_ERROR, "GROUP_LIST", 0, 0,
+                             RESP_SERVER_ERROR, "Server Error", NULL);
     }
 
-    strcpy(response, "225 Group Listed\r\n");
-    size_t used = strlen(response);
+    ListBuilder lb;
+    list_builder_init(&lb, count, s->pasv_listen_fd < 0);
 
-    for (int i = 0; i < count; i++) {
-        int written = snprintf(
-            response + used,
-            sizeof(response) - used,
-            "%ld|%s|%ld|%s\r\n",
-            groups[i].id,
-            groups[i].name,
-            groups[i].owner_id,
-            groups[i].created_at
-        );
-        if (written < 0 || (size_t)written >= sizeof(response) - used) {
+    for (int i = 0; i < count; ++i) {
+        const char *role = "MEMBER";
+        if (groups[i].owner_id == s->user_id) {
+            role = "OWNER";
+        } else if (list_all) {
+            bool is_mem = false;
+            if (check_group_member(ctx->db, groups[i].id, s->user_id, &is_mem) == 0 && !is_mem) {
+                role = "NOT_JOINED";
+            }
+        }
+
+        char line[256], item[160];
+        snprintf(line, sizeof(line), "%ld|%s|%s|%ld\n",
+                 groups[i].id, groups[i].name, role, groups[i].owner_id);
+        snprintf(item, sizeof(item), "%ld:%s(%s)", groups[i].id, groups[i].name, role);
+        if (list_builder_add(&lb, line, item) != 0) {
+            list_builder_free(&lb);
             free(groups);
-            strcpy(response, "500 Server Error\r\n\r\n");
-            send_all(client_fd, response, strlen(response));
-            return;
+            net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+            return 0;
         }
-        used += (size_t)written;
     }
 
-    int written = snprintf(response + used, sizeof(response) - used, "\r\n");
-    if (written < 0 || (size_t)written >= sizeof(response) - used) {
-        free(groups);
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
+    send_list_over_data_or_inline(s, RESP_GROUP_LISTED, "Group Listed", &lb);
+    logger_log(LOG_INFO, s->client_addr, s->user_id, "GROUP_LIST", 0, (long)count,
+               RESP_GROUP_LISTED, list_all ? "Listed all groups" : "Listed joined groups");
 
+    list_builder_free(&lb);
     free(groups);
-
-    send_all(client_fd, response, strlen(response));
+    return 0;
 }
 
-
-void handle_create_group(
-    int client_fd,
-    Session** head,
-    PGconn* conn,
-    const char* group_name,
-    pthread_mutex_t* session_mutex
-) {
-    char response[BUFFER_SIZE];
-
-    response[0] = '\0';
-
-    Session* session = get_session(head, client_fd, session_mutex);
-
-    if (session == NULL) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        printf("[SERVER] Get session returned null.\n");
-        return;
+int handle_group_info(ServerContext *ctx, Session *s, const proto_command_t *cmd)
+{
+    long gid = 0;
+    if (cmd->argc != 1 || parse_id_arg(cmd->argv[0], false, &gid) != 0) {
+        net_send_response(s->control_fd, RESP_INVALID_SYNTAX, "Invalid Syntax", NULL);
+        return 0;
     }
 
-    if (!session->logged_in) {
-        strcpy(response, "515 User Not Authenticated\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        printf("[SERVER] User cannot perform this function without being logged in.\n");
-        return;
+    Group g;
+    bool found = false;
+    if (get_group_by_id(ctx->db, gid, &g, &found) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
+    }
+    if (!found) {
+        net_send_response(s->control_fd, RESP_GROUP_NOT_FOUND, "Group Not Found", NULL);
+        return 0;
     }
 
-    long user_id = session->user_id;
-
-    if (group_name == NULL || strlen(group_name) == 0) {
-        strcpy(response, "550 Group Name Missing\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    long new_group_id = create_group(conn, group_name, user_id);
-
-    if (new_group_id == -1) {
-        printf("[SERVER] DB function create_group() failed.\n");
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Create root/ if it does not exist.
-    struct stat st;
-
-    if (stat(FILE_STORAGE_ROOT, &st) < 0) {
-        // If the mkdir fails, rollback
-        if (mkdir(FILE_STORAGE_ROOT, 0755) < 0 && errno != EEXIST) {
-            delete_group(conn, new_group_id, user_id);
-
-            strcpy(response, "500 Server Error\r\n\r\n");
-            send_all(client_fd, response, strlen(response));
-            return;
-        }
-    }
-
-    // Create root/<group_id>/.
-    char group_dir[512];
-
-    snprintf(
-        group_dir,
-        sizeof(group_dir),
-        "%s/%ld",
-        FILE_STORAGE_ROOT,
-        new_group_id
-    );
-
-    if (mkdir(group_dir, 0755) < 0) {
-        delete_group(conn, new_group_id, user_id);
-
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Group created successfully.
-    snprintf(
-        response,
-        sizeof(response),
-        "220 Creation Successful\r\n%ld\r\n\r\n",
-        new_group_id
-    );
-
-    send_all(client_fd, response, strlen(response));
+    char data[512];
+    snprintf(data, sizeof(data), "id=%ld name=%s owner_id=%ld dir=%s",
+             g.id, g.name, g.owner_id, g.dir_path);
+    return reply_and_log(s, LOG_INFO, "GROUP_INFO", g.id, g.id,
+                         RESP_GROUP_INFO_OK, "Group Information Retrieved", data);
 }
 
-void handle_search_group(
-    int client_fd,
-    Session** head,
-    PGconn* conn,
-    const char* keyword,
-    pthread_mutex_t* session_mutex
-) {
-    char response[BUFFER_SIZE];
-
-    response[0] = '\0';
-
-    Session* session = get_session(head, client_fd, session_mutex);
-
-    if (session == NULL) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+int handle_group_select(ServerContext *ctx, Session *s, const proto_command_t *cmd)
+{
+    if (cmd->argc != 1) {
+        net_send_response(s->control_fd, RESP_INVALID_SYNTAX, "Invalid Syntax", NULL);
+        return 0;
     }
 
-    if (!session->logged_in) {
-        strcpy(response, "515 User Not Authenticated\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    long gid = 0;
+    if (parse_id_arg(cmd->argv[0], false, &gid) != 0) {
+        net_send_response(s->control_fd, RESP_GROUP_NOT_FOUND, "Group Not Found", NULL);
+        return 0;
     }
 
-    Group* groups = NULL;
+    int err_code = 0;
+    const char *err_msg = NULL;
+    if (authz_check_group_permission(ctx->db, s, gid, AUTHZ_GROUP_MEMBER, false,
+                                     &err_code, &err_msg) != 0) {
+        net_send_response(s->control_fd, err_code, err_msg, NULL);
+        return 0;
+    }
+
+    Group g;
+    bool found = false;
+    if (get_group_by_id(ctx->db, gid, &g, &found) != 0 || !found) {
+        net_send_response(s->control_fd, RESP_GROUP_NOT_FOUND, "Group Not Found", NULL);
+        return 0;
+    }
+
+    /* Chuyen session sang nhom moi va reset ve thu muc goc "/" */
+    s->current_group_id = gid;
+    s->current_entry_id = 0;
+    snprintf(s->current_directory, sizeof(s->current_directory), "/");
+
+    char data[256];
+    snprintf(data, sizeof(data), "id=%ld name=%s", g.id, g.name);
+    return reply_and_log(s, LOG_INFO, "GROUP_SELECT", gid, gid,
+                         RESP_GROUP_SELECTED, "Group Selected", data);
+}
+
+int handle_member_list(ServerContext *ctx, Session *s, const proto_command_t *cmd)
+{
+    long gid = 0;
+    if (cmd->argc != 1 || parse_id_arg(cmd->argv[0], false, &gid) != 0) {
+        net_send_response(s->control_fd, RESP_INVALID_SYNTAX, "Invalid Syntax", NULL);
+        return 0;
+    }
+
+    User *members = NULL;
     int count = 0;
-
-    if (search_groups(conn, keyword, &groups, &count) != 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    if (list_group_members(ctx->db, gid, &members, &count) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
     }
 
-    strcpy(response, "229 Search Success\r\n");
-    size_t used = strlen(response);
+    ListBuilder lb;
+    list_builder_init(&lb, count, s->pasv_listen_fd < 0);
 
-    for (int i = 0; i < count; i++) {
-        int written = snprintf(
-            response + used,
-            sizeof(response) - used,
-            "%ld|%s|%ld|%s\r\n",
-            groups[i].id,
-            groups[i].name,
-            groups[i].owner_id,
-            groups[i].created_at
-        );
-        if (written < 0 || (size_t)written >= sizeof(response) - used) {
-            free(groups);
-            strcpy(response, "500 Server Error\r\n\r\n");
-            send_all(client_fd, response, strlen(response));
-            return;
-        }
-        used += (size_t)written;
-    }
-
-    int written = snprintf(response + used, sizeof(response) - used, "\r\n");
-    if (written < 0 || (size_t)written >= sizeof(response) - used) {
-        free(groups);
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    free(groups);
-
-    send_all(client_fd, response, strlen(response));
-}
-
-
-void handle_leave_group(
-    int client_fd,
-    Session** head,
-    long group_id,
-    PGconn* conn,
-    pthread_mutex_t* session_mutex
-) {
-    char response[BUFFER_SIZE];
-
-    response[0] = '\0';
-
-    Session* session = get_session(head, client_fd, session_mutex);
-
-    if (session == NULL) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (!session->logged_in) {
-        strcpy(response, "515 User Not Authenticated\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    long user_id = session->user_id;
-
-    bool group_exists = false;
-
-    if (check_group_exists(conn, group_id, &group_exists) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (!group_exists) {
-        strcpy(response, "551 Group Not Found\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    bool is_member = false;
-
-    if (check_group_member(conn, group_id, user_id, &is_member) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (!is_member) {
-        strcpy(response, "515 Group Access Denied\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    bool is_owner = false;
-
-    if (check_group_owner(conn, group_id, user_id, &is_owner) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (is_owner) {
-        strcpy(response, "520 Cannot Leave Owned Group\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (remove_user_from_group(conn, user_id, group_id) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    strcpy(response, "227 Group Left\r\n\r\n");
-
-    send_all(client_fd, response, strlen(response));
-}
-
-
-void handle_list_all_members(
-    int client_fd,
-    Session** head,
-    long group_id,
-    PGconn* conn,
-    pthread_mutex_t* session_mutex
-) {
-    char response[BUFFER_SIZE];
-
-    response[0] = '\0';
-
-    Session* session = get_session(head, client_fd, session_mutex);
-
-    if (session == NULL) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (!session->logged_in) {
-        strcpy(response, "515 User Not Authenticated\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    long user_id = session->user_id;
-
-    bool group_exists = false;
-
-    if (check_group_exists(conn, group_id, &group_exists) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (!group_exists) {
-        strcpy(response, "551 Group Not Found\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    bool is_member = false;
-
-    if (check_group_member(conn, group_id, user_id, &is_member) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (!is_member) {
-        strcpy(response, "515 Group Access Denied\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    User* members = NULL;
-    int count = 0;
-
-    if (get_all_group_members(conn, group_id, &members, &count) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Success
-    strcpy(response, "230 Member Listed\r\n");
-
-    for (int i = 0; i < count; i++) {
-        bool is_owner = false;
-
-        if (check_group_owner(conn, group_id, members[i].id, &is_owner) < 0) {
+    for (int i = 0; i < count; ++i) {
+        const char *role = members[i].is_owner ? "OWNER" : "MEMBER";
+        char line[256], item[160];
+        snprintf(line, sizeof(line), "%ld|%s|%s\n", members[i].id, members[i].name, role);
+        snprintf(item, sizeof(item), "%ld:%s(%s)", members[i].id, members[i].name, role);
+        if (list_builder_add(&lb, line, item) != 0) {
+            list_builder_free(&lb);
             free(members);
-            strcpy(response, "500 Server Error\r\n\r\n");
-            send_all(client_fd, response, strlen(response));
-            return;
-        }
-
-        size_t used = strlen(response);
-        int written = snprintf(
-            response + used,
-            sizeof(response) - used,
-            "%ld|%s|%s\r\n",
-            members[i].id,
-            members[i].name,
-            is_owner ? "OWNER" : "MEMBER"
-        );
-        if (written < 0 || (size_t)written >= sizeof(response) - used) {
-            free(members);
-            strcpy(response, "500 Server Error\r\n\r\n");
-            send_all(client_fd, response, strlen(response));
-            return;
+            net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+            return 0;
         }
     }
 
-    size_t used = strlen(response);
-    int written = snprintf(response + used, sizeof(response) - used, "\r\n");
-    if (written < 0 || (size_t)written >= sizeof(response) - used) {
-        free(members);
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
+    send_list_over_data_or_inline(s, RESP_MEMBER_LISTED, "Member Listed", &lb);
+    logger_log(LOG_INFO, s->client_addr, s->user_id, "MEMBER_LIST", gid, (long)count,
+               RESP_MEMBER_LISTED, "Listed group members");
 
+    list_builder_free(&lb);
     free(members);
-
-    send_all(client_fd, response, strlen(response));
+    return 0;
 }
 
-
-// ================================
-// REQUEST RELATED HANDLERS
-// ================================
-void handle_create_request(
-    int client_fd,
-    Session** head,
-    long group_id,
-    PGconn* conn,
-    pthread_mutex_t* session_mutex
-) {
-    char response[BUFFER_SIZE];
-
-    response[0] = '\0';
-
-    // Get the authenticated user's session.
-    Session* session = get_session(head, client_fd, session_mutex);
-
-    if (session == NULL) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+int handle_group_join(ServerContext *ctx, Session *s, const proto_command_t *cmd)
+{
+    if (cmd->argc < 1 || cmd->argc > 2) {
+        net_send_response(s->control_fd, RESP_INVALID_SYNTAX, "Invalid Syntax", NULL);
+        return 0;
     }
 
-    if (!session->logged_in) {
-        strcpy(response, "515 User Not Authenticated\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    long gid = 0;
+    if (parse_id_arg(cmd->argv[0], false, &gid) != 0) {
+        net_send_response(s->control_fd, RESP_GROUP_NOT_FOUND, "Group Not Found", NULL);
+        return 0;
     }
 
-    long user_id = session->user_id;
-
-    // Check whether the group exists.
-    bool group_exists = false;
-
-    if (check_group_exists(conn, group_id, &group_exists) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    bool exists = false, is_member = false, req_exists = false;
+    if (check_group_exists(ctx->db, gid, &exists) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
     }
-
-    if (!group_exists) {
-        strcpy(response, "551 Group Not Found\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    if (!exists) {
+        net_send_response(s->control_fd, RESP_GROUP_NOT_FOUND, "Group Not Found", NULL);
+        return 0;
     }
-
-    // Check whether the user is already a member.
-    bool is_member = false;
-
-    if (check_group_member(conn, group_id, user_id, &is_member) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    if (check_group_member(ctx->db, gid, s->user_id, &is_member) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
     }
-
     if (is_member) {
-        strcpy(response, "552 Group Already Joined\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+        net_send_response(s->control_fd, RESP_GROUP_ALREADY_JOINED, "Group Already Joined", NULL);
+        return 0;
+    }
+    if (check_pending_request_exists(ctx->db, gid, s->user_id, &req_exists) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
+    }
+    if (req_exists) {
+        net_send_response(s->control_fd, RESP_GROUP_REQUEST_EXISTED, "Group Request Existed", NULL);
+        return 0;
     }
 
-    // Check whether a pending request already exists.
-    bool request_exists = false;
-
-    if (check_request_exists(conn, user_id, group_id, &request_exists) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    long req_id = 0;
+    const char *msg = (cmd->argc == 2) ? cmd->argv[1] : "";
+    if (create_join_request(ctx->db, gid, s->user_id, msg, &req_id) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
     }
 
-    if (request_exists) {
-        strcpy(response, "553 Group Request Existed\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Create the join request.
-    long request_id = create_request(conn, user_id, group_id);
-
-    if (request_id == 0) {
-        strcpy(response, "553 Group Request Existed\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (request_id < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    strcpy(response, "221 Request Sent\r\n\r\n");
-
-    send_all(client_fd, response, strlen(response));
+    char data[128];
+    snprintf(data, sizeof(data), "id=%ld group_id=%ld", req_id, gid);
+    return reply_and_log(s, LOG_INFO, "GROUP_JOIN", gid, req_id,
+                         RESP_REQUEST_SENT, "Request Sent", data);
 }
 
-void handle_list_requests(
-    int client_fd,
-    Session** head,
-    long group_id,
-    PGconn* conn,
-    pthread_mutex_t* session_mutex
-) {
-    char response[BUFFER_SIZE];
-
-    response[0] = '\0';
-
-    // Get the authenticated user's session.
-    Session* session = get_session(head, client_fd, session_mutex);
-
-    if (session == NULL) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+int handle_request_list(ServerContext *ctx, Session *s, const proto_command_t *cmd)
+{
+    long gid = 0;
+    if (cmd->argc != 1 || parse_id_arg(cmd->argv[0], false, &gid) != 0) {
+        net_send_response(s->control_fd, RESP_INVALID_SYNTAX, "Invalid Syntax", NULL);
+        return 0;
     }
 
-    if (!session->logged_in) {
-        strcpy(response, "515 User Not Authenticated\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    long user_id = session->user_id;
-
-    // Check whether the group exists.
-    bool group_exists = false;
-
-    if (check_group_exists(conn, group_id, &group_exists) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (!group_exists) {
-        strcpy(response, "551 Group Not Found\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Check whether the user is the group owner.
-    bool is_owner = false;
-
-    if (check_group_owner(conn, group_id, user_id, &is_owner) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (!is_owner) {
-        strcpy(response, "516 Permission Denied\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Retrieve all pending requests.
-    Request* requests = NULL;
-
-    int count = get_all_pending_requests(conn, group_id, &requests);
-
-    if (count < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Send the response header.
-    strcpy(response, "222 Request List Successful\r\n");
-    send_all(client_fd, response, strlen(response));
-
-    // Send each request.
-    for (int i = 0; i < count; i++) {
-        snprintf(
-            response,
-            sizeof(response),
-            "%ld|%ld|%ld|%s|%s\r\n",
-            requests[i].id,
-            requests[i].requester_id,
-            requests[i].group_id,
-            requests[i].status,
-            requests[i].created_at
-        );
-
-        send_all(client_fd, response, strlen(response));
-    }
-
-    // End the response.
-    strcpy(response, "\r\n");
-    send_all(client_fd, response, strlen(response));
-
-    free(requests);
-}
-
-void handle_process_request(
-    int client_fd,
-    Session** head,
-    long group_id,
-    long requester_id,
-    const char* action,
-    PGconn* conn,
-    pthread_mutex_t* session_mutex
-) {
-    char response[BUFFER_SIZE];
-
-    response[0] = '\0';
-
-    // Validate the action.
-    if (action == NULL ||
-        (strcmp(action, "ACCEPT") != 0 &&
-         strcmp(action, "REJECT") != 0)) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Get the authenticated user's session.
-    Session* session = get_session(head, client_fd, session_mutex);
-
-    if (session == NULL) {
-        strcpy(response, "451 Session Not Found\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (!session->logged_in) {
-        strcpy(response, "515 User Not Authenticated\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    long owner_id = session->user_id;
-
-    // Validate the requester ID.
-    if (requester_id <= 0) {
-        strcpy(response, "517 Group Request Not Found\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Check whether the group exists.
-    bool group_exists = false;
-
-    if (check_group_exists(conn, group_id, &group_exists) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (!group_exists) {
-        strcpy(response, "551 Group Not Found\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Check whether the current user is the group owner.
-    bool is_owner = false;
-
-    if (check_group_owner(conn, group_id, owner_id, &is_owner) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (!is_owner) {
-        strcpy(response, "516 Not Group Owner\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Process the request using the group ID and requester ID.
-    int result = process_request(
-        conn,
-        group_id,
-        requester_id,
-        action
-    );
-
-    if (result == 1) {
-        strcpy(response, "517 Group Request Not Found\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (result < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    strcpy(response, "223 Request Processed\r\n\r\n");
-
-    send_all(client_fd, response, strlen(response));
-}
-
-// ================================
-// INVITE RELATED HANDLERS
-// ================================
-void handle_create_invite(
-    int client_fd,
-    Session** head,
-    long group_id,
-    long invitee_id,
-    PGconn* conn,
-    pthread_mutex_t* session_mutex
-) {
-    char response[BUFFER_SIZE];
-
-    response[0] = '\0';
-
-    // Get the authenticated user's session.
-    Session* session = get_session(head, client_fd, session_mutex);
-
-    if (session == NULL) {
-        strcpy(response, "451 Session Not Found\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (!session->logged_in) {
-        strcpy(response, "515 User Not Authenticated\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    long owner_id = session->user_id;
-
-    // Validate the group ID and invitee ID.
-    if (group_id <= 0 || invitee_id <= 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Check whether the group exists.
-    bool group_exists = false;
-
-    if (check_group_exists(conn, group_id, &group_exists) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (!group_exists) {
-        strcpy(response, "551 Group Not Found\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Check whether the current user is the group owner.
-    bool is_owner = false;
-
-    if (check_group_owner(conn, group_id, owner_id, &is_owner) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (!is_owner) {
-        strcpy(response, "516 Not Group Owner\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Prevent the user from inviting themselves.
-    if (owner_id == invitee_id) {
-        strcpy(response, "522 Cannot Invite Self\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Check whether the invitee exists.
-    bool user_exists = false;
-
-    if (check_user_exists(conn, invitee_id, &user_exists) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (!user_exists) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Check whether the invitee is already a group member.
-    bool is_member = false;
-
-    if (check_group_member(conn, group_id, invitee_id, &is_member) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (is_member) {
-        strcpy(response, "552 Group Already Joined\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Check whether a pending invitation already exists.
-    int invite_exists = check_invite_exists(
-        conn,
-        group_id,
-        invitee_id
-    );
-
-    if (invite_exists < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (invite_exists) {
-        strcpy(response, "554 Group Invite Existed\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    // Create the invitation.
-    long invite_id = create_invite(
-        conn,
-        owner_id,
-        group_id,
-        invitee_id
-    );
-
-    if (invite_id == 0) {
-        strcpy(response, "554 Group Invite Existed\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (invite_id < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    strcpy(response, "222 Invite Sent\r\n\r\n");
-
-    send_all(client_fd, response, strlen(response));
-}
-
-
-void handle_list_invites(
-    int client_fd,
-    Session** head,
-    PGconn* conn,
-    pthread_mutex_t* session_mutex
-) {
-    char response[BUFFER_SIZE];
-
-    response[0] = '\0';
-
-    // Get the authenticated user's session.
-    Session* session = get_session(head, client_fd, session_mutex);
-
-    if (session == NULL) {
-        strcpy(response, "451 Session Not Found\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    if (!session->logged_in) {
-        strcpy(response, "515 User Not Authenticated\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    long user_id = session->user_id;
-
-    // Retrieve all pending invitations.
-    Invite* invites = NULL;
+    Request *reqs = NULL;
     int count = 0;
-
-    if (get_all_pending_invites(conn, user_id, &invites, &count) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    if (list_pending_requests(ctx->db, gid, &reqs, &count) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
     }
 
-    // Set the response header.
-    strcpy(response, "232 Invite Listed\r\n");
+    ListBuilder lb;
+    list_builder_init(&lb, count, s->pasv_listen_fd < 0);
 
-    // Append invitation information.
-    size_t used = strlen(response);
-    for (int i = 0; i < count; i++) {
-        int written = snprintf(
-            response + used,
-            sizeof(response) - used,
-            "%ld|%ld|%ld|%s\r\n",
-            invites[i].id,
-            invites[i].group_id,
-            invites[i].owner_id,
-            invites[i].created_at
-        );
-        if (written < 0 || (size_t)written >= sizeof(response) - used) {
-            free(invites);
-            strcpy(response, "500 Server Error\r\n\r\n");
-            send_all(client_fd, response, strlen(response));
-            return;
+    for (int i = 0; i < count; ++i) {
+        char line[320], item[160];
+        snprintf(line, sizeof(line), "%ld|%ld|%s|%s\n",
+                 reqs[i].id, reqs[i].requester_id, reqs[i].requester_name, reqs[i].created_at);
+        snprintf(item, sizeof(item), "%ld:%s(req_id=%ld)",
+                 reqs[i].requester_id, reqs[i].requester_name, reqs[i].id);
+        if (list_builder_add(&lb, line, item) != 0) {
+            list_builder_free(&lb);
+            free(reqs);
+            net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+            return 0;
         }
-        used += (size_t)written;
     }
 
-    int written = snprintf(response + used, sizeof(response) - used, "\r\n");
-    if (written < 0 || (size_t)written >= sizeof(response) - used) {
-        free(invites);
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-    free(invites);
+    send_list_over_data_or_inline(s, RESP_REQUEST_LISTED, "Request Listed", &lb);
+    logger_log(LOG_INFO, s->client_addr, s->user_id, "REQUEST_LIST", gid, (long)count,
+               RESP_REQUEST_LISTED, "Listed pending join requests");
 
-    send_all(client_fd, response, strlen(response));
+    list_builder_free(&lb);
+    free(reqs);
+    return 0;
 }
 
-
-void handle_process_invite(
-    int client_fd,
-    Session** head,
-    long group_id,
-    const char* action,
-    PGconn* conn,
-    pthread_mutex_t* session_mutex
-) {
-    char response[BUFFER_SIZE];
-
-    response[0] = '\0';
-
-    // Validate the action.
-    if (action == NULL ||
-        (strcmp(action, "ACCEPT") != 0 &&
-         strcmp(action, "REJECT") != 0)) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+int handle_request_process(ServerContext *ctx, Session *s, const proto_command_t *cmd)
+{
+    long gid = 0, req_uid = 0;
+    const char *status = NULL;
+    if (cmd->argc != 3 ||
+        parse_id_arg(cmd->argv[0], false, &gid) != 0 ||
+        parse_id_arg(cmd->argv[1], false, &req_uid) != 0 ||
+        parse_action_word(cmd->argv[2], &status) != 0) {
+        net_send_response(s->control_fd, RESP_INVALID_SYNTAX, "Invalid Syntax", NULL);
+        return 0;
     }
 
-    // Get the authenticated user's session.
-    Session* session = get_session(head, client_fd, session_mutex);
-
-    if (session == NULL) {
-        strcpy(response, "451 Session Not Found\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    bool found = false;
+    if (process_join_request(ctx->db, gid, req_uid, status, &found) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
+    }
+    if (!found) {
+        net_send_response(s->control_fd, RESP_GROUP_REQUEST_NOT_FOUND, "Group Request Not Found", NULL);
+        return 0;
     }
 
-    if (!session->logged_in) {
-        strcpy(response, "515 User Not Authenticated\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    char data[128];
+    snprintf(data, sizeof(data), "group_id=%ld user_id=%ld status=%s", gid, req_uid, status);
+    return reply_and_log(s, LOG_INFO, "REQUEST_PROCESS", gid, req_uid,
+                         RESP_REQUEST_PROCESSED, "Request Processed", data);
+}
+
+int handle_invite(ServerContext *ctx, Session *s, const proto_command_t *cmd)
+{
+    long gid = 0, invitee_id = 0;
+    if (cmd->argc != 2 ||
+        parse_id_arg(cmd->argv[0], false, &gid) != 0 ||
+        parse_id_arg(cmd->argv[1], false, &invitee_id) != 0) {
+        net_send_response(s->control_fd, RESP_INVALID_SYNTAX, "Invalid Syntax", NULL);
+        return 0;
     }
 
-    long user_id = session->user_id;
-
-    // Validate the group ID.
-    if (group_id <= 0) {
-        strcpy(response, "517 Group Invite Not Found\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    if (invitee_id == s->user_id) {
+        net_send_response(s->control_fd, RESP_CANNOT_INVITE_SELF, "Cannot Invite Self", NULL);
+        return 0;
     }
 
-    // Check whether the group exists.
-    bool group_exists = false;
-
-    if (check_group_exists(conn, group_id, &group_exists) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    User target;
+    bool user_found = false, is_member = false, inv_exists = false;
+    if (get_user_by_id(ctx->db, invitee_id, &target, &user_found) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
+    }
+    if (!user_found) {
+        net_send_response(s->control_fd, RESP_GROUP_MEMBER_NOT_FOUND, "Group Member Not Found", "Target user not found");
+        return 0;
+    }
+    if (check_group_member(ctx->db, gid, invitee_id, &is_member) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
+    }
+    if (is_member) {
+        net_send_response(s->control_fd, RESP_GROUP_ALREADY_JOINED, "Group Already Joined", NULL);
+        return 0;
+    }
+    if (check_pending_invite_exists(ctx->db, gid, invitee_id, &inv_exists) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
+    }
+    if (inv_exists) {
+        net_send_response(s->control_fd, RESP_GROUP_INVITE_EXISTED, "Group Invite Existed", NULL);
+        return 0;
     }
 
-    if (!group_exists) {
-        strcpy(response, "551 Group Not Found\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    long inv_id = 0;
+    if (create_group_invite(ctx->db, gid, s->user_id, invitee_id, &inv_id) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
     }
 
-    // Process the invitation.
-    int result = process_invite(
-        conn,
-        group_id,
-        user_id,
-        action
-    );
+    char data[128];
+    snprintf(data, sizeof(data), "id=%ld group_id=%ld user_id=%ld", inv_id, gid, invitee_id);
+    return reply_and_log(s, LOG_INFO, "INVITE", gid, invitee_id,
+                         RESP_INVITE_SENT, "Invite Sent", data);
+}
 
-    if (result == 1) {
-        strcpy(response, "518 Group Invite Not Found\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+int handle_invite_list(ServerContext *ctx, Session *s, const proto_command_t *cmd)
+{
+    if (cmd->argc != 0) {
+        net_send_response(s->control_fd, RESP_INVALID_SYNTAX, "Invalid Syntax", NULL);
+        return 0;
     }
 
-    if (result < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    Invite *invites = NULL;
+    int count = 0;
+    if (list_pending_invites(ctx->db, s->user_id, &invites, &count) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
     }
 
-    strcpy(response, "224 Invite Processed\r\n\r\n");
+    ListBuilder lb;
+    list_builder_init(&lb, count, s->pasv_listen_fd < 0);
 
-    send_all(client_fd, response, strlen(response));
+    for (int i = 0; i < count; ++i) {
+        char line[384], item[192];
+        snprintf(line, sizeof(line), "%ld|%ld|%s|%ld|%s|%s\n",
+                 invites[i].id, invites[i].group_id, invites[i].group_name,
+                 invites[i].owner_id, invites[i].owner_name, invites[i].created_at);
+        snprintf(item, sizeof(item), "group=%ld:%s(by=%s)",
+                 invites[i].group_id, invites[i].group_name, invites[i].owner_name);
+        if (list_builder_add(&lb, line, item) != 0) {
+            list_builder_free(&lb);
+            free(invites);
+            net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+            return 0;
+        }
+    }
+
+    send_list_over_data_or_inline(s, RESP_INVITE_LISTED, "Invite Listed", &lb);
+    logger_log(LOG_INFO, s->client_addr, s->user_id, "INVITE_LIST", 0, (long)count,
+               RESP_INVITE_LISTED, "Listed pending invites");
+
+    list_builder_free(&lb);
+    free(invites);
+    return 0;
+}
+
+int handle_invite_process(ServerContext *ctx, Session *s, const proto_command_t *cmd)
+{
+    long gid = 0;
+    const char *status = NULL;
+    if (cmd->argc != 2 ||
+        parse_id_arg(cmd->argv[0], false, &gid) != 0 ||
+        parse_action_word(cmd->argv[1], &status) != 0) {
+        net_send_response(s->control_fd, RESP_INVALID_SYNTAX, "Invalid Syntax", NULL);
+        return 0;
+    }
+
+    bool exists = false, found = false;
+    if (check_group_exists(ctx->db, gid, &exists) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
+    }
+    if (!exists) {
+        net_send_response(s->control_fd, RESP_GROUP_NOT_FOUND, "Group Not Found", NULL);
+        return 0;
+    }
+    if (process_group_invite(ctx->db, gid, s->user_id, status, &found) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
+    }
+    if (!found) {
+        net_send_response(s->control_fd, RESP_GROUP_INVITE_NOT_FOUND, "Group Invite Not Found", NULL);
+        return 0;
+    }
+
+    char data[128];
+    snprintf(data, sizeof(data), "group_id=%ld status=%s", gid, status);
+    return reply_and_log(s, LOG_INFO, "INVITE_PROCESS", gid, s->user_id,
+                         RESP_INVITE_PROCESSED, "Invite Processed", data);
+}
+
+int handle_group_leave(ServerContext *ctx, Session *s, const proto_command_t *cmd)
+{
+    long gid = 0;
+    if (cmd->argc != 1 || parse_id_arg(cmd->argv[0], false, &gid) != 0) {
+        net_send_response(s->control_fd, RESP_INVALID_SYNTAX, "Invalid Syntax", NULL);
+        return 0;
+    }
+
+    bool is_owner = false, removed = false;
+    if (check_group_owner(ctx->db, gid, s->user_id, &is_owner) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
+    }
+    if (is_owner) {
+        net_send_response(s->control_fd, RESP_CANNOT_LEAVE_OWNED_GROUP, "Cannot Leave Owned Group", NULL);
+        return 0;
+    }
+    if (remove_member_from_group(ctx->db, gid, s->user_id, &removed) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
+    }
+    if (!removed) {
+        net_send_response(s->control_fd, RESP_GROUP_ACCESS_DENIED, "Group Access Denied", NULL);
+        return 0;
+    }
+
+    if (s->current_group_id == gid) {
+        s->current_group_id = 0;
+        s->current_entry_id = 0;
+        snprintf(s->current_directory, sizeof(s->current_directory), "/");
+    }
+
+    return reply_and_log(s, LOG_INFO, "GROUP_LEAVE", gid, s->user_id,
+                         RESP_GROUP_LEFT, "Group Left", NULL);
+}
+
+int handle_group_remove(ServerContext *ctx, Session *s, const proto_command_t *cmd)
+{
+    long gid = 0, target_uid = 0;
+    if (cmd->argc != 2 ||
+        parse_id_arg(cmd->argv[0], false, &gid) != 0 ||
+        parse_id_arg(cmd->argv[1], false, &target_uid) != 0) {
+        net_send_response(s->control_fd, RESP_INVALID_SYNTAX, "Invalid Syntax", NULL);
+        return 0;
+    }
+
+    if (target_uid == s->user_id) {
+        net_send_response(s->control_fd, RESP_CANNOT_REMOVE_SELF, "Cannot Remove Self", NULL);
+        return 0;
+    }
+
+    bool target_is_owner = false, removed = false;
+    if (check_group_owner(ctx->db, gid, target_uid, &target_is_owner) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
+    }
+    if (target_is_owner) {
+        net_send_response(s->control_fd, RESP_CANNOT_REMOVE_OWNER, "Cannot Remove Owner", NULL);
+        return 0;
+    }
+    if (remove_member_from_group(ctx->db, gid, target_uid, &removed) != 0) {
+        net_send_response(s->control_fd, RESP_SERVER_ERROR, "Server Error", NULL);
+        return 0;
+    }
+    if (!removed) {
+        net_send_response(s->control_fd, RESP_GROUP_MEMBER_NOT_FOUND, "Group Member Not Found", NULL);
+        return 0;
+    }
+
+    /* Neu thanh vien bi xoa dang online trong nhom nay thi xoa trang thai nhom hien tai */
+    session_clear_group_for_user(ctx->sessions, target_uid, gid);
+
+    char data[128];
+    snprintf(data, sizeof(data), "group_id=%ld user_id=%ld", gid, target_uid);
+    return reply_and_log(s, LOG_INFO, "GROUP_REMOVE", gid, target_uid,
+                         RESP_MEMBER_REMOVED, "Member Removed", data);
 }
