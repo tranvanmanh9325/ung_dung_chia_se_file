@@ -34,13 +34,23 @@ typedef struct {
 
 typedef struct {
     long id;
-    char message[256];
-    
+
     long requester_id;      // FK to User.id
     long group_id;          // FK to Group.id
 
     char status[16];        // 'PENDING', 'ACCEPTED' or 'REJECTED'
     char created_at[65];
 } Request;
+
+typedef struct {
+    long id;
+    
+    long owner_id;
+    long group_id;
+    long invitee_id;
+
+    char status[16];
+    char created_at[65];
+} Invite;
 
 #endif

@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include "models.h"
+#include <libpq-fe.h>
 
 int user_repo_init(void);
 
@@ -11,5 +12,6 @@ int register_account(PGconn *conn, const char *name, const char *password_plain,
 int check_credentials(PGconn *conn, const char *name, const char *password_plain, bool *check, User *out_user);
 int get_user_by_id(PGconn *conn, long user_id, User *out_user, bool *found);
 int update_user_password(PGconn *conn, long user_id, const char *old_password_plain, const char *new_password_plain, bool *old_matched);
+int check_user_exists(PGconn* conn, long user_id, bool *res);
 
 #endif /* USER_REPO_H */

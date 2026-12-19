@@ -9,117 +9,6 @@
 #include "../../common/constants.h"
 #include "client_utils.h"
 
-void trim(char *str) {
-    char *start = str;
-    char *end;
-
-    // Skip leading whitespace
-    while (isspace((unsigned char)*start)) {
-        start++;
-    }
-
-    // Handle empty string or all-whitespace string
-    if (*start == '\0') {
-        str[0] = '\0';
-        return;
-    }
-
-    // Find the last character
-    end = start + strlen(start) - 1;
-
-    // Remove trailing whitespace
-    while (end > start && isspace((unsigned char)*end)) {
-        end--;
-    }
-
-    // Terminate the trimmed string
-    *(end + 1) = '\0';
-
-    // Move trimmed content to the beginning
-    memmove(str, start, strlen(start) + 1);
-}
-
-void build_request(const char *cmd, const char *args[], int argc, char *request_buffer, size_t buffer_size) {
-    size_t offset = 0;
-
-    request_buffer[0] = '\0';
-
-    int written = snprintf(request_buffer, buffer_size, "%s", cmd);
-
-    if (written < 0 || (size_t)written >= buffer_size) {
-        return;
-    }
-
-    offset = (size_t)written;
-
-    for (int i = 0; i < argc; i++) {
-        written = snprintf(request_buffer + offset, buffer_size - offset, " %s", args[i]);
-
-        if (written < 0 || (size_t)written >= buffer_size - offset) {
-            request_buffer[0] = '\0';
-            return;
-        }
-
-        offset += (size_t)written;
-    }
-}
-
-void parse_response(const char *response, int *code, char *body, size_t body_size) {
-    if (response == NULL || code == NULL || body == NULL || body_size == 0) {
-        return;
-    }
-
-    body[0] = '\0';
-    *code = -1;
-
-    if (strlen(response) < 3) {
-        return;
-    }
-
-    // Parse response code
-    char code_str[4];
-    memcpy(code_str, response, 3);
-    code_str[3] = '\0';
-
-    for (int i = 0; i < 3; i++) {
-        if (code_str[i] < '0' || code_str[i] > '9') {
-            return;
-        }
-    }
-
-    *code = atoi(code_str);
-
-    // Find body start
-    const char *body_start = strstr(response, "\r\n");
-
-    if (body_start == NULL) {
-        *code = -1;
-        return;
-    }
-
-    body_start += 2;
-
-    // Find body end
-    const char *body_end = strstr(body_start, "\r\n\r\n");
-
-    if (body_end == NULL) {
-        *code = -1;
-        return;
-    }
-
-    // Copy body
-    size_t body_length = body_end - body_start;
-
-    if (body_length >= body_size) {
-        *code = -1;
-        return;
-    }
-
-    memcpy(body, body_start, body_length);
-    body[body_length] = '\0';
-}
-
-
 int send_all(int socket_fd, const void *data, size_t length) {
     const char *ptr = (const char *)data;
     size_t total_sent = 0;
@@ -162,4 +51,128 @@ int recv_all(int socket_fd, void *buffer, size_t length) {
     }
 
     return 0;
+}
+
+int send_file(int socket_fd, const char *filepath, size_t size) {
+    if (filepath == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    FILE *file = fopen(filepath, "rb");
+    if (file == NULL) {
+        return -1;
+    }
+
+    unsigned char buffer[BUFFER_SIZE * 4];
+    size_t remaining = size;
+    int result = 0;
+
+    while (remaining > 0) {
+        size_t chunk_size = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+        size_t bytes_read = fread(buffer, 1, chunk_size, file);
+        if (bytes_read != chunk_size) {
+            if (ferror(file) == 0) {
+                errno = EIO; /* The file ended before the requested size. */
+            }
+            result = -1;
+            break;
+        }
+
+        if (send_all(socket_fd, buffer, bytes_read) < 0) {
+            result = -1;
+            break;
+        }
+        remaining -= bytes_read;
+    }
+
+    if (fclose(file) != 0) {
+        result = -1;
+    }
+    return result;
+}
+
+int recv_file(int socket_fd, const char *filepath, size_t size) {
+    if (filepath == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    FILE *file = fopen(filepath, "wb");
+    if (file == NULL) {
+        return -1;
+    }
+
+    unsigned char buffer[BUFFER_SIZE * 4];
+    size_t remaining = size;
+    int result = 0;
+
+    while (remaining > 0) {
+        size_t chunk_size = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+        if (recv_all(socket_fd, buffer, chunk_size) < 0) {
+            result = -1;
+            break;
+        }
+
+        if (fwrite(buffer, 1, chunk_size, file) != chunk_size) {
+            result = -1;
+            break;
+        }
+        remaining -= chunk_size;
+    }
+
+    if (fclose(file) != 0) {
+        result = -1;
+    }
+    return result;
+}
+
+int recv_until_terminator(
+    int socket_fd,
+    char* buffer,
+    size_t capacity,
+    const char *delimiter
+) {
+    if (buffer == NULL || delimiter == NULL || capacity < 2)
+        return -1;
+
+    char *ptr = (char *)buffer;
+    size_t total_received = 0;
+    size_t delimiter_length = strlen(delimiter);
+
+    if (delimiter_length == 0 || delimiter_length >= capacity)
+        return -1;
+
+    while (total_received < capacity - 1) {
+        ssize_t received = recv(
+            socket_fd,
+            ptr + total_received,
+            1,
+            0
+        );
+
+        if (received < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+
+        if (received == 0)
+            return -1;
+
+        total_received++;
+
+        if (total_received >= delimiter_length &&
+            memcmp(ptr + total_received - delimiter_length,
+                delimiter, delimiter_length) == 0) {
+
+            total_received -= delimiter_length;
+            ptr[total_received] = '\0';
+
+            return 0;
+        }
+    }
+
+    ptr[total_received] = '\0';
+    return -1;
 }
