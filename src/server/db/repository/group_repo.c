@@ -7,271 +7,275 @@
 
 #include "../database.h"
 
-static const char* QUERY_CREATE_GROUP =
-    "WITH new_group AS ( "
-    "    INSERT INTO groups (name, dir_path, owner_id) "
-    "    VALUES ($1, '', $2) "
-    "    RETURNING id, owner_id "
-    "), "
-    "updated_group AS ( "
-    "    UPDATE groups "
-    "    SET dir_path = 'root/' || id "
-    "    WHERE id = (SELECT id FROM new_group) "
-    "    RETURNING id "
-    ") "
-    "INSERT INTO users_groups (user_id, group_id, is_owner) "
-    "SELECT new_group.owner_id, updated_group.id, TRUE "
-    "FROM new_group, updated_group "
-    "RETURNING group_id;";
+static const char * const SQL_INSERT_GROUP =
+    "INSERT INTO groups (name, dir_path, owner_id) VALUES ($1, '', $2) RETURNING id;";
 
-static const char* QUERY_DELETE_GROUP =
-    "DELETE FROM groups "
-    "WHERE id = $1 AND owner_id = $2 "
-    "RETURNING id;";
+static const char * const SQL_SET_GROUP_DIR =
+    "UPDATE groups SET dir_path = 'root/' || $1 WHERE id = $1;";
 
-static const char* QUERY_GET_ALL_GROUP_MEMBERS =
-    "SELECT id, name, last_login_at FROM users "
-    "JOIN users_groups "
-    "    ON users.id = users_groups.user_id "
-    "WHERE users_groups.group_id = $1;";
+static const char * const SQL_ADD_GROUP_OWNER =
+    "INSERT INTO users_groups (user_id, group_id, is_owner) VALUES ($1, $2, TRUE);";
 
-static const char* QUERY_GET_ALL_GROUPS_OF_USER =
-    "SELECT groups.* FROM groups "
-    "JOIN users_groups "
-    "    ON groups.id = users_groups.group_id "
-    "WHERE users_groups.user_id = $1;";
+static const char * const SQL_DELETE_GROUP =
+    "DELETE FROM groups WHERE id = $1 AND owner_id = $2 RETURNING id;";
 
-static const char* QUERY_GET_ALL_PENDING_REQUESTS =
-    "SELECT * FROM requests "
-    "WHERE group_id = $1 "
-    "    AND status = 'PENDING';";
+static const char * const SQL_GET_GROUP_BY_ID =
+    "SELECT id, name, dir_path, owner_id, created_at, updated_at FROM groups WHERE id = $1;";
 
-static const char* QUERY_PROCESS_REQUEST =
-    "WITH processed AS ("
-    "    UPDATE requests "
-    "    SET status = $1 "
-    "    WHERE id = $2 AND status = 'PENDING' "
-    "    RETURNING requester_id, group_id"
-    ") "
-    "INSERT INTO users_groups (user_id, group_id) "
-    "SELECT requester_id, group_id FROM processed "
-    "WHERE $1 = 'ACCEPTED' "
-    "RETURNING user_id;";
+static const char * const SQL_LIST_GROUPS_OF_USER =
+    "SELECT g.id, g.name, g.dir_path, g.owner_id, g.created_at, g.updated_at "
+    "FROM groups g JOIN users_groups ug ON g.id = ug.group_id "
+    "WHERE ug.user_id = $1 ORDER BY g.id ASC;";
 
-static const char* QUERY_REMOVE_USER_FROM_GROUP =
-    "DELETE FROM users_groups "
-    "WHERE user_id = $1 AND group_id = $2 "
-    "RETURNING user_id, group_id;";
+static const char * const SQL_LIST_ALL_GROUPS =
+    "SELECT id, name, dir_path, owner_id, created_at, updated_at FROM groups ORDER BY id ASC;";
 
-static const char* QUERY_CHECK_GROUP_EXISTS =
+static const char * const SQL_LIST_GROUP_MEMBERS =
+    "SELECT u.id, u.name, ug.is_owner, u.last_login_at "
+    "FROM users u JOIN users_groups ug ON u.id = ug.user_id "
+    "WHERE ug.group_id = $1 ORDER BY ug.is_owner DESC, u.id ASC;";
+
+static const char * const SQL_REMOVE_MEMBER =
+    "DELETE FROM users_groups WHERE user_id = $1 AND group_id = $2 RETURNING user_id;";
+
+static const char * const SQL_CHECK_EXISTS =
     "SELECT EXISTS (SELECT 1 FROM groups WHERE id = $1);";
 
-static const char* QUERY_CHECK_GROUP_MEMBER =
-    "SELECT EXISTS ("
-    "    SELECT 1 FROM users_groups WHERE group_id = $1 AND user_id = $2"
-    ");";
+static const char * const SQL_CHECK_MEMBER =
+    "SELECT EXISTS (SELECT 1 FROM users_groups WHERE group_id = $1 AND user_id = $2);";
 
-static const char* QUERY_CHECK_GROUP_OWNER =
-    "SELECT EXISTS ("
-    "    SELECT 1 FROM groups WHERE id = $1 AND owner_id = $2"
-    ");";
+static const char * const SQL_CHECK_OWNER =
+    "SELECT EXISTS (SELECT 1 FROM groups WHERE id = $1 AND owner_id = $2);";
 
-long create_group(PGconn *conn, const char *group_name, long owner_id) {
-    char owner_id_str[32];
-
-    snprintf(owner_id_str, sizeof(owner_id_str), "%ld", owner_id);
-
-    const char *params[] = { group_name, owner_id_str };
-
-    PGresult *result = NULL;
-
-    if (db_execute(
-        conn,
-        QUERY_CREATE_GROUP,
-        2,
-        params,
-        &result
-    ) != DB_EXECUTE_SUCCESS) {
-        return -1;
-    }
-
-    // Check whether a group was actually created
-    if (PQntuples(result) == 0) {
-        PQclear(result);
-        return -1;
-    }
-
-    // Retrieve the new group's ID
-    int group_id = atoi(PQgetvalue(result, 0, 0));
-
-    PQclear(result);
-
-    return group_id;
-}
-
-void delete_group(PGconn *conn, long group_id, long owner_id) {
-    char group_id_str[32];
-    char owner_id_str[32];
-
-    snprintf(group_id_str, sizeof(group_id_str), "%ld", group_id);
-    snprintf(owner_id_str, sizeof(owner_id_str), "%ld", owner_id);
-
-    const char *params[] = {
-        group_id_str,
-        owner_id_str
-    };
-
-    PGresult *result = NULL;
-
-    if (db_execute(
-        conn,
-        QUERY_DELETE_GROUP,
-        2,
-        params,
-        &result
-    ) != DB_EXECUTE_SUCCESS) {
-        return;
-    }
-
-    if (PQntuples(result) == 0) {
-        // Group doesn't exist or user isn't the owner
-        PQclear(result);
-        return;
-    }
-
-    PQclear(result);
-}
-
-void get_all_group_members(PGconn *conn, long group_id, User **members)
+static void populate_group(PGresult *res, int row, Group *g)
 {
-    *members = NULL;
-    char group_id_str[32];
-    snprintf(group_id_str, sizeof(group_id_str), "%ld", group_id);
-    const char *params[] = { group_id_str };
-    PGresult *result = NULL;
+    memset(g, 0, sizeof(*g));
+    g->id = atol(PQgetvalue(res, row, 0));
+    snprintf(g->name, sizeof(g->name), "%s", PQgetvalue(res, row, 1));
+    snprintf(g->dir_path, sizeof(g->dir_path), "%s", PQgetvalue(res, row, 2));
+    g->owner_id = atol(PQgetvalue(res, row, 3));
+    if (!PQgetisnull(res, row, 4)) {
+        snprintf(g->created_at, sizeof(g->created_at), "%s", PQgetvalue(res, row, 4));
+    }
+    if (!PQgetisnull(res, row, 5)) {
+        snprintf(g->updated_at, sizeof(g->updated_at), "%s", PQgetvalue(res, row, 5));
+    }
+}
 
-    if (db_execute(conn, QUERY_GET_ALL_GROUP_MEMBERS, 1, params, &result) == DB_EXECUTE_FAILED) {
-        return;
+static int fetch_group_list(PGconn *conn, const char *sql, int nparams,
+                            const char *params[], Group **out_groups, int *out_count)
+{
+    *out_groups = NULL;
+    *out_count = 0;
+
+    PGresult *res = NULL;
+    if (db_execute(conn, sql, nparams, params, &res) != DB_EXECUTE_SUCCESS) {
+        return -1;
     }
 
-    int count = PQntuples(result);
-    *members = calloc((size_t)(count + 1), sizeof(User));
-
-    if (*members == NULL) {
-        PQclear(result);
-        return;
-    }
-
-    for (int i = 0; i < count; i++) {
-        (*members)[i].id = atol(PQgetvalue(result, i, 0));
-        snprintf((*members)[i].name, sizeof((*members)[i].name), "%s", PQgetvalue(result, i, 1));
-        if (!PQgetisnull(result, i, 2)) {
-            snprintf((*members)[i].last_login_at, sizeof((*members)[i].last_login_at),
-                     "%s", PQgetvalue(result, i, 2));
+    int count = PQntuples(res);
+    if (count > 0) {
+        *out_groups = calloc((size_t)count, sizeof(Group));
+        if (*out_groups == NULL) {
+            PQclear(res);
+            return -1;
+        }
+        for (int i = 0; i < count; i++) {
+            populate_group(res, i, &(*out_groups)[i]);
         }
     }
 
-    PQclear(result);
+    *out_count = count;
+    PQclear(res);
+    return 0;
 }
 
-void get_all_groups_of_user(PGconn *conn, long user_id, Group **groups)
+static int query_bool(PGconn *conn, const char *sql, int nparams, const char *params[], bool *out)
 {
-    *groups = NULL;
-    char user_id_str[32];
-    snprintf(user_id_str, sizeof(user_id_str), "%ld", user_id);
-    const char *params[] = { user_id_str };
-    PGresult *result = NULL;
-
-    if (db_execute(conn, QUERY_GET_ALL_GROUPS_OF_USER, 1, params, &result) == DB_EXECUTE_FAILED) {
-        return;
+    *out = false;
+    PGresult *res = NULL;
+    if (db_execute(conn, sql, nparams, params, &res) != DB_EXECUTE_SUCCESS) {
+        return -1;
     }
-
-    int count = PQntuples(result);
-    *groups = calloc((size_t)(count + 1), sizeof(Group));
-
-    if (*groups == NULL) {
-        PQclear(result);
-        return;
+    if (PQntuples(res) > 0) {
+        *out = (strcmp(PQgetvalue(res, 0, 0), "t") == 0);
     }
-
-    for (int i = 0; i < count; i++) {
-        (*groups)[i].id = atol(PQgetvalue(result, i, 0));
-        snprintf((*groups)[i].name, sizeof((*groups)[i].name), "%s", PQgetvalue(result, i, 1));
-        snprintf((*groups)[i].dir_path, sizeof((*groups)[i].dir_path), "%s", PQgetvalue(result, i, 2));
-        (*groups)[i].owner_id = atol(PQgetvalue(result, i, 3));
-        snprintf((*groups)[i].created_at, sizeof((*groups)[i].created_at), "%s", PQgetvalue(result, i, 4));
-        snprintf((*groups)[i].updated_at, sizeof((*groups)[i].updated_at), "%s", PQgetvalue(result, i, 5));
-    }
-
-    PQclear(result);
+    PQclear(res);
+    return 0;
 }
 
-void get_all_pending_requests(PGconn *conn, long group_id, Request **requests)
+static int exec_sql_simple(PGconn *conn, const char *sql)
 {
-    *requests = NULL;
-    char group_id_str[32];
-    snprintf(group_id_str, sizeof(group_id_str), "%ld", group_id);
-    const char *params[] = { group_id_str };
-    PGresult *result = NULL;
-
-    if (db_execute(conn, QUERY_GET_ALL_PENDING_REQUESTS, 1, params, &result) == DB_EXECUTE_FAILED) {
-        return;
+    PGresult *res = NULL;
+    if (db_execute(conn, sql, 0, NULL, &res) != DB_EXECUTE_SUCCESS) {
+        return -1;
     }
-
-    int count = PQntuples(result);
-    *requests = calloc((size_t)(count + 1), sizeof(Request));
-
-    if (*requests == NULL) {
-        PQclear(result);
-        return;
-    }
-
-    for (int i = 0; i < count; i++) {
-        (*requests)[i].id = atol(PQgetvalue(result, i, 0));
-        snprintf((*requests)[i].message, sizeof((*requests)[i].message), "%s", PQgetvalue(result, i, 1));
-        (*requests)[i].requester_id = atol(PQgetvalue(result, i, 2));
-        (*requests)[i].group_id = atol(PQgetvalue(result, i, 3));
-        snprintf((*requests)[i].status, sizeof((*requests)[i].status), "%s", PQgetvalue(result, i, 4));
-        snprintf((*requests)[i].created_at, sizeof((*requests)[i].created_at), "%s", PQgetvalue(result, i, 5));
-    }
-
-    PQclear(result);
+    PQclear(res);
+    return 0;
 }
 
-void process_request(PGconn *conn, long request_id, const char *action)
+long create_group(PGconn *conn, const char *group_name, long owner_id)
 {
-    if (action == NULL || (strcmp(action, "ACCEPTED") != 0 && strcmp(action, "REJECTED") != 0)) {
-        return;
+    if (conn == NULL || group_name == NULL || owner_id <= 0) {
+        return -1;
+    }
+    if (exec_sql_simple(conn, "BEGIN") != 0) {
+        return -1;
     }
 
-    char request_id_str[32];
-    snprintf(request_id_str, sizeof(request_id_str), "%ld", request_id);
+    char owner_buf[32], gid_buf[32];
+    snprintf(owner_buf, sizeof(owner_buf), "%ld", owner_id);
+    const char *ins_params[] = { group_name, owner_buf };
 
-    const char *params[] = { action, request_id_str };
-    PGresult *result = NULL;
-
-    if (db_execute(conn, QUERY_PROCESS_REQUEST, 2, params, &result) == DB_EXECUTE_FAILED) {
-        return;
+    PGresult *res = NULL;
+    if (db_execute(conn, SQL_INSERT_GROUP, 2, ins_params, &res) != DB_EXECUTE_SUCCESS) {
+        exec_sql_simple(conn, "ROLLBACK");
+        return -1;
+    }
+    long gid = (PQntuples(res) > 0) ? atol(PQgetvalue(res, 0, 0)) : -1;
+    PQclear(res);
+    if (gid <= 0) {
+        exec_sql_simple(conn, "ROLLBACK");
+        return -1;
     }
 
-    PQclear(result);
+    snprintf(gid_buf, sizeof(gid_buf), "%ld", gid);
+    const char *dir_params[] = { gid_buf };
+    if (db_execute(conn, SQL_SET_GROUP_DIR, 1, dir_params, &res) != DB_EXECUTE_SUCCESS) {
+        exec_sql_simple(conn, "ROLLBACK");
+        return -1;
+    }
+    PQclear(res);
+
+    const char *mem_params[] = { owner_buf, gid_buf };
+    if (db_execute(conn, SQL_ADD_GROUP_OWNER, 2, mem_params, &res) != DB_EXECUTE_SUCCESS) {
+        exec_sql_simple(conn, "ROLLBACK");
+        return -1;
+    }
+    PQclear(res);
+
+    if (exec_sql_simple(conn, "COMMIT") != 0) {
+        exec_sql_simple(conn, "ROLLBACK");
+        return -1;
+    }
+    return gid;
 }
 
-void remove_user_from_group(PGconn *conn, long user_id, long group_id)
+void delete_group(PGconn *conn, long group_id, long owner_id)
 {
-    char user_id_str[32];
-    char group_id_str[32];
-    snprintf(user_id_str, sizeof(user_id_str), "%ld", user_id);
-    snprintf(group_id_str, sizeof(group_id_str), "%ld", group_id);
+    char gid_buf[32], oid_buf[32];
+    snprintf(gid_buf, sizeof(gid_buf), "%ld", group_id);
+    snprintf(oid_buf, sizeof(oid_buf), "%ld", owner_id);
 
-    const char *params[] = { user_id_str, group_id_str };
-    PGresult *result = NULL;
+    const char *params[] = { gid_buf, oid_buf };
+    PGresult *res = NULL;
+    if (db_execute(conn, SQL_DELETE_GROUP, 2, params, &res) == DB_EXECUTE_SUCCESS) {
+        PQclear(res);
+    }
+}
 
-    if (db_execute(conn, QUERY_REMOVE_USER_FROM_GROUP, 2, params, &result) == DB_EXECUTE_FAILED) {
-        return;
+int get_group_by_id(PGconn *conn, long group_id, Group *out_group, bool *found)
+{
+    if (conn == NULL || group_id <= 0 || out_group == NULL || found == NULL) {
+        return -1;
+    }
+    *found = false;
+
+    char gid_buf[32];
+    snprintf(gid_buf, sizeof(gid_buf), "%ld", group_id);
+    const char *params[] = { gid_buf };
+
+    PGresult *res = NULL;
+    if (db_execute(conn, SQL_GET_GROUP_BY_ID, 1, params, &res) != DB_EXECUTE_SUCCESS) {
+        return -1;
+    }
+    if (PQntuples(res) > 0) {
+        populate_group(res, 0, out_group);
+        *found = true;
+    }
+    PQclear(res);
+    return 0;
+}
+
+int list_groups_of_user(PGconn *conn, long user_id, Group **out_groups, int *out_count)
+{
+    if (conn == NULL || user_id <= 0 || out_groups == NULL || out_count == NULL) {
+        return -1;
+    }
+    char uid_buf[32];
+    snprintf(uid_buf, sizeof(uid_buf), "%ld", user_id);
+    const char *params[] = { uid_buf };
+    return fetch_group_list(conn, SQL_LIST_GROUPS_OF_USER, 1, params, out_groups, out_count);
+}
+
+int list_all_groups(PGconn *conn, Group **out_groups, int *out_count)
+{
+    if (conn == NULL || out_groups == NULL || out_count == NULL) {
+        return -1;
+    }
+    return fetch_group_list(conn, SQL_LIST_ALL_GROUPS, 0, NULL, out_groups, out_count);
+}
+
+int list_group_members(PGconn *conn, long group_id, User **out_members, int *out_count)
+{
+    if (conn == NULL || group_id <= 0 || out_members == NULL || out_count == NULL) {
+        return -1;
+    }
+    *out_members = NULL;
+    *out_count = 0;
+
+    char gid_buf[32];
+    snprintf(gid_buf, sizeof(gid_buf), "%ld", group_id);
+    const char *params[] = { gid_buf };
+
+    PGresult *res = NULL;
+    if (db_execute(conn, SQL_LIST_GROUP_MEMBERS, 1, params, &res) != DB_EXECUTE_SUCCESS) {
+        return -1;
     }
 
-    PQclear(result);
+    int count = PQntuples(res);
+    if (count > 0) {
+        *out_members = calloc((size_t)count, sizeof(User));
+        if (*out_members == NULL) {
+            PQclear(res);
+            return -1;
+        }
+        for (int i = 0; i < count; i++) {
+            (*out_members)[i].id = atol(PQgetvalue(res, i, 0));
+            snprintf((*out_members)[i].name, sizeof((*out_members)[i].name), "%s", PQgetvalue(res, i, 1));
+            (*out_members)[i].is_owner = (!PQgetisnull(res, i, 2) && strcmp(PQgetvalue(res, i, 2), "t") == 0);
+            if (!PQgetisnull(res, i, 3)) {
+                snprintf((*out_members)[i].last_login_at,
+                         sizeof((*out_members)[i].last_login_at),
+                         "%s", PQgetvalue(res, i, 3));
+            }
+        }
+    }
+
+    *out_count = count;
+    PQclear(res);
+    return 0;
+}
+
+int remove_member_from_group(PGconn *conn, long group_id, long user_id, bool *removed)
+{
+    if (conn == NULL || group_id <= 0 || user_id <= 0 || removed == NULL) {
+        return -1;
+    }
+    *removed = false;
+
+    char uid_buf[32], gid_buf[32];
+    snprintf(uid_buf, sizeof(uid_buf), "%ld", user_id);
+    snprintf(gid_buf, sizeof(gid_buf), "%ld", group_id);
+    const char *params[] = { uid_buf, gid_buf };
+
+    PGresult *res = NULL;
+    if (db_execute(conn, SQL_REMOVE_MEMBER, 2, params, &res) != DB_EXECUTE_SUCCESS) {
+        return -1;
+    }
+    *removed = (PQntuples(res) > 0);
+    PQclear(res);
+    return 0;
 }
 
 int check_group_exists(PGconn *conn, long group_id, bool *exists)
@@ -279,23 +283,10 @@ int check_group_exists(PGconn *conn, long group_id, bool *exists)
     if (conn == NULL || group_id <= 0 || exists == NULL) {
         return -1;
     }
-
-    *exists = false;
-    char g_buf[32];
-    snprintf(g_buf, sizeof(g_buf), "%ld", group_id);
-    const char *params[] = { g_buf };
-    PGresult *result = NULL;
-
-    if (db_execute(conn, QUERY_CHECK_GROUP_EXISTS, 1, params, &result) == DB_EXECUTE_FAILED) {
-        return -1;
-    }
-
-    if (PQntuples(result) > 0) {
-        *exists = (strcmp(PQgetvalue(result, 0, 0), "t") == 0);
-    }
-
-    PQclear(result);
-    return 0;
+    char gid_buf[32];
+    snprintf(gid_buf, sizeof(gid_buf), "%ld", group_id);
+    const char *params[] = { gid_buf };
+    return query_bool(conn, SQL_CHECK_EXISTS, 1, params, exists);
 }
 
 int check_group_member(PGconn *conn, long group_id, long user_id, bool *is_member)
@@ -303,25 +294,11 @@ int check_group_member(PGconn *conn, long group_id, long user_id, bool *is_membe
     if (conn == NULL || group_id <= 0 || user_id <= 0 || is_member == NULL) {
         return -1;
     }
-
-    *is_member = false;
-    char g_buf[32];
-    char u_buf[32];
-    snprintf(g_buf, sizeof(g_buf), "%ld", group_id);
-    snprintf(u_buf, sizeof(u_buf), "%ld", user_id);
-    const char *params[] = { g_buf, u_buf };
-    PGresult *result = NULL;
-
-    if (db_execute(conn, QUERY_CHECK_GROUP_MEMBER, 2, params, &result) == DB_EXECUTE_FAILED) {
-        return -1;
-    }
-
-    if (PQntuples(result) > 0) {
-        *is_member = (strcmp(PQgetvalue(result, 0, 0), "t") == 0);
-    }
-
-    PQclear(result);
-    return 0;
+    char gid_buf[32], uid_buf[32];
+    snprintf(gid_buf, sizeof(gid_buf), "%ld", group_id);
+    snprintf(uid_buf, sizeof(uid_buf), "%ld", user_id);
+    const char *params[] = { gid_buf, uid_buf };
+    return query_bool(conn, SQL_CHECK_MEMBER, 2, params, is_member);
 }
 
 int check_group_owner(PGconn *conn, long group_id, long user_id, bool *is_owner)
@@ -329,23 +306,9 @@ int check_group_owner(PGconn *conn, long group_id, long user_id, bool *is_owner)
     if (conn == NULL || group_id <= 0 || user_id <= 0 || is_owner == NULL) {
         return -1;
     }
-
-    *is_owner = false;
-    char g_buf[32];
-    char u_buf[32];
-    snprintf(g_buf, sizeof(g_buf), "%ld", group_id);
-    snprintf(u_buf, sizeof(u_buf), "%ld", user_id);
-    const char *params[] = { g_buf, u_buf };
-    PGresult *result = NULL;
-
-    if (db_execute(conn, QUERY_CHECK_GROUP_OWNER, 2, params, &result) == DB_EXECUTE_FAILED) {
-        return -1;
-    }
-
-    if (PQntuples(result) > 0) {
-        *is_owner = (strcmp(PQgetvalue(result, 0, 0), "t") == 0);
-    }
-
-    PQclear(result);
-    return 0;
+    char gid_buf[32], uid_buf[32];
+    snprintf(gid_buf, sizeof(gid_buf), "%ld", group_id);
+    snprintf(uid_buf, sizeof(uid_buf), "%ld", user_id);
+    const char *params[] = { gid_buf, uid_buf };
+    return query_bool(conn, SQL_CHECK_OWNER, 2, params, is_owner);
 }

@@ -1,32 +1,47 @@
 #ifndef CLIENT_HANDLER_H
 #define CLIENT_HANDLER_H
 
-void handle_register(int server_fd, const char *username, const char *password);
-void handle_login(int server_fd, const char *username, const char *password);
-void handle_logout(int server_fd);
+#include "../util/client_utils.h"
 
-void handle_see_all_groups(int server_fd, void *output);
-void handle_create_group(int server_fd);
-void handle_leave_group(int server_fd);
+/* Auth handlers (return 1 if connection should close, 0 to continue) */
+int client_handle_register(ClientSession *sess);
+int client_handle_login(ClientSession *sess);
+int client_handle_logout(ClientSession *sess);
+int client_handle_whoami(ClientSession *sess);
+int client_handle_change_password(ClientSession *sess);
+int client_handle_quit(ClientSession *sess);
 
-void handle_accept_join_group(int server_fd);
-void handle_request_join_group(int server_fd);
-void handle_deny_join_group(int server_fd);
+/* Group handlers */
+int client_handle_group_create(ClientSession *sess);
+int client_handle_group_list(ClientSession *sess, bool all_groups);
+int client_handle_group_select(ClientSession *sess);
+int client_handle_group_info(ClientSession *sess);
+int client_handle_member_list(ClientSession *sess);
+int client_handle_group_join(ClientSession *sess);
+int client_handle_request_list(ClientSession *sess);
+int client_handle_request_process(ClientSession *sess);
+int client_handle_invite(ClientSession *sess);
+int client_handle_invite_list(ClientSession *sess);
+int client_handle_invite_process(ClientSession *sess);
+int client_handle_group_leave(ClientSession *sess);
+int client_handle_group_remove(ClientSession *sess);
 
-void handle_upload_file(int server_fd);
-void handle_create_directory(int server_fd);
-void handle_see_directory(int server_fd, void *output);
-void handle_change_directory(int server_fd);
-void handle_download_file(int server_fd);
-void handle_delete_file(int server_fd);
+/* Directory handlers */
+int client_handle_pwd(ClientSession *sess);
+int client_handle_cwd(ClientSession *sess);
+int client_handle_list(ClientSession *sess, const char *opt_dir_id);
+int client_handle_mkdir(ClientSession *sess);
+int client_handle_rename_dir(ClientSession *sess);
+int client_handle_rmdir(ClientSession *sess);
+int client_handle_copy_dir(ClientSession *sess);
+int client_handle_move_dir(ClientSession *sess);
 
-void handle_rename_directory(int server_fd);
-void handle_delete_directory(int server_fd);
-void handle_copy_directory(int server_fd);
-void handle_move_directory(int server_fd);
+/* File handlers */
+int client_handle_upload(ClientSession *sess, const char *opt_local_path, const char *opt_remote_name);
+int client_handle_download(ClientSession *sess, const char *opt_file_id, const char *opt_local_path);
+int client_handle_rename_file(ClientSession *sess);
+int client_handle_delete_file(ClientSession *sess);
+int client_handle_copy_file(ClientSession *sess);
+int client_handle_move_file(ClientSession *sess);
 
-void handle_rename_file(int server_fd);
-void handle_copy_file(int server_fd);
-void handle_move_file(int server_fd);
-
-#endif
+#endif /* CLIENT_HANDLER_H */

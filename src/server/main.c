@@ -6,9 +6,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-int start_server(int port) {
-    
-}
+#include "../common/constants.h"
+#include "../common/protocol.h"
+#include "db/database.h"
+#include "db/repository/user_repo.h"
+#include "util/logger.h"
+#include "util/server.h"
 
 static FileShareServer g_server;
 static volatile sig_atomic_t g_server_active = 0;
@@ -23,7 +26,7 @@ static void handle_signal(int sig)
 
 static void print_usage(const char *prog)
 {
-    printf("Usage: %s [--port <port>] [--log <path>] [--timeout <sec>] [--max-clients <n>] [--version]\n",
+    printf("Usage: %s [--port <port>] [--log <path>] [--storage <dir>] [--timeout <sec>] [--max-clients <n>] [--version]\n",
            prog);
 }
 
@@ -35,9 +38,10 @@ int main(int argc, char **argv)
         port = (uint16_t)atoi(env_port);
     }
 
-    const char *log_path = "logs/server.log";
+    const char *log_path = LOG_FILE_PATH;
+    const char *storage_root = FILE_STORAGE_ROOT;
     int timeout_sec = 1800;
-    size_t max_clients = 128;
+    size_t max_clients = MAX_CONNECTIONS;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--version") == 0) {
@@ -49,6 +53,8 @@ int main(int argc, char **argv)
             port = (uint16_t)atoi(argv[++i]);
         } else if (strcmp(argv[i], "--log") == 0 && i + 1 < argc) {
             log_path = argv[++i];
+        } else if (strcmp(argv[i], "--storage") == 0 && i + 1 < argc) {
+            storage_root = argv[++i];
         } else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
             timeout_sec = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--max-clients") == 0 && i + 1 < argc) {
@@ -90,7 +96,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (server_init(&g_server, port, max_clients, timeout_sec, db) != 0) {
+    if (server_init(&g_server, port, max_clients, timeout_sec, db, storage_root) != 0) {
         fprintf(stderr, "Failed to start server on port %u.\n", (unsigned int)port);
         db_disconnect(db);
         logger_close();
@@ -98,8 +104,8 @@ int main(int argc, char **argv)
     }
 
     g_server_active = 1;
-    printf("FileShare server listening on port %u (log: %s)\n",
-           (unsigned int)g_server.port, log_path);
+    printf("FileShare server listening on port %u (storage: %s, log: %s)\n",
+           (unsigned int)g_server.port, storage_root, log_path);
 
     server_run(&g_server);
 

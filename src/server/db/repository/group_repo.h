@@ -2,15 +2,17 @@
 #define GROUP_REPO_H
 
 #include <stdbool.h>
+#include "../db_types.h"
 #include "models.h"
 
-long create_group(PGconn *conn, const char* group_name, long owner_id); // Returns the new group's ID
+long create_group(PGconn *conn, const char *group_name, long owner_id);
 void delete_group(PGconn *conn, long group_id, long owner_id);
-void get_all_group_members(PGconn *conn, long group_id, User **members);
-void get_all_groups_of_user(PGconn *conn, long user_id, Group **groups);
-void get_all_pending_requests(PGconn *conn, long group_id, Request **requests);
-void process_request(PGconn *conn, long request_id, const char *action);
-void remove_user_from_group(PGconn *conn, long user_id, long group_id);
+
+int get_group_by_id(PGconn *conn, long group_id, Group *out_group, bool *found);
+int list_groups_of_user(PGconn *conn, long user_id, Group **out_groups, int *out_count);
+int list_all_groups(PGconn *conn, Group **out_groups, int *out_count);
+int list_group_members(PGconn *conn, long group_id, User **out_members, int *out_count);
+int remove_member_from_group(PGconn *conn, long group_id, long user_id, bool *removed);
 
 /* Cac ham kiem tra quyen truy cap cho tang authz */
 int check_group_exists(PGconn *conn, long group_id, bool *exists);

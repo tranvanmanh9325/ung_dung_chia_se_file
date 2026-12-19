@@ -24,7 +24,7 @@ CREATE TABLE groups (
 CREATE TABLE users_groups (
     user_id BIGINT NOT NULL,
     group_id BIGINT NOT NULL,
-    is_owner BOOLEAN NOT NULL,
+    is_owner BOOLEAN NOT NULL DEFAULT FALSE,
 
     PRIMARY KEY (user_id, group_id),
 
@@ -71,7 +71,7 @@ CREATE UNIQUE INDEX idx_entries_unique_name_in_parent
 CREATE TABLE requests (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
 
-    message VARCHAR(255) NOT NULL,
+    message VARCHAR(255) NOT NULL DEFAULT '',
 
     requester_id BIGINT NOT NULL,
     group_id BIGINT NOT NULL,
@@ -92,4 +92,35 @@ CREATE TABLE requests (
 
 CREATE UNIQUE INDEX idx_requests_unique_pending
     ON requests (requester_id, group_id)
+    WHERE status = 'PENDING';
+
+CREATE TABLE invites (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+
+    group_id BIGINT NOT NULL,
+    owner_id BIGINT NOT NULL,
+    invitee_id BIGINT NOT NULL,
+
+    status VARCHAR(16) NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING', 'ACCEPTED', 'REJECTED')),
+
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (group_id)
+        REFERENCES groups(id)
+        ON DELETE CASCADE,
+
+    FOREIGN KEY (owner_id)
+        REFERENCES users(id)
+        ON DELETE CASCADE,
+
+    FOREIGN KEY (invitee_id)
+        REFERENCES users(id)
+        ON DELETE CASCADE,
+
+    CHECK (owner_id <> invitee_id)
+);
+
+CREATE UNIQUE INDEX idx_invites_unique_pending
+    ON invites (group_id, invitee_id)
     WHERE status = 'PENDING';

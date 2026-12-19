@@ -1,27 +1,36 @@
 #ifndef CLIENT_UTILS_H
 #define CLIENT_UTILS_H
+
 #include <stdbool.h>
-#include <stdlib.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "../../common/net_io.h"
 
 typedef struct {
-    int socket_fd;              // Client's socket descriptor
+    int socket_fd;
+    net_stream_t stream;
+    char server_host[64];
     long user_id;
+    char username[65];
     bool logged_in;
-    int current_group_id;       // Currently selected group
-    int current_entry_id;       // Currently selected directory
-    char current_dir[1024];     // Current directory path
+    long current_group_id;
+    long current_entry_id;
+    char current_dir[1024];
 } ClientSession;
 
+void client_trim(char *str);
+bool client_prompt(const char *label, char *buf, size_t size);
+int client_connect_tcp(const char *host, uint16_t port);
+int client_send_and_read(ClientSession *sess, const char *cmd_line, char *resp_buf, size_t resp_size);
+int client_parse_code(const char *resp_line);
+int client_open_pasv_data(ClientSession *sess);
+int client_read_data_to_buffer(int data_fd, char **out_buf, size_t *out_len);
 
-// Trim spaces on the start and end of strings
-void trim(char* str);
+/* Gui lenh don gian va in ket qua ra man hinh (tra ve 1 neu mat ket noi, 0 neu tiep tuc) */
+int client_exec_simple(ClientSession *sess, const char *cmd_line);
 
-// Full request is saved on request_buffer
-void build_request(const char* cmd, const char* args[], int argc, char* request_buffer, size_t buf_size);
-// The response is parsed into the code and the body, outputted on the last two parameters
-void parse_response(const char *response, int *code, char *body, size_t body_size);
+/* Mo PASV, gui lenh liet ke, doc du lieu qua Data Connection va in ra man hinh */
+int client_run_pasv_list(ClientSession *sess, const char *cmd_line, const char *header);
 
-int send_all(int socket_fd, const void* data, size_t length);
-int recv_all(int socket_fd, void* buffer, size_t length);
-
-#endif
+#endif /* CLIENT_UTILS_H */

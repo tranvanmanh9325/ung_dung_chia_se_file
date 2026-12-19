@@ -5,7 +5,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "../../src/server/logger.h"
+#include "../../src/server/util/logger.h"
 
 static void *log_worker(void *arg)
 {

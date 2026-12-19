@@ -1,165 +1,213 @@
+#include "client_utils.h"
+
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <errno.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <ctype.h>
 #include <sys/socket.h>
-#include <arpa/inet.h>
-#include <pthread.h>
-#include <errno.h>
-#include "../../common/constants.h"
-#include "client_utils.h"
+#include <unistd.h>
 
-void trim(char *str) {
+#include "../../common/protocol.h"
+
+void client_trim(char *str)
+{
+    if (str == NULL) {
+        return;
+    }
+
+    size_t len = strlen(str);
+    while (len > 0 && isspace((unsigned char)str[len - 1])) {
+        str[--len] = '\0';
+    }
+
     char *start = str;
-    char *end;
-
-    // Skip leading whitespace
-    while (isspace((unsigned char)*start)) {
+    while (*start != '\0' && isspace((unsigned char)*start)) {
         start++;
     }
-
-    // Handle empty string or all-whitespace string
-    if (*start == '\0') {
-        str[0] = '\0';
-        return;
-    }
-
-    // Find the last character
-    end = start + strlen(start) - 1;
-
-    // Remove trailing whitespace
-    while (end > start && isspace((unsigned char)*end)) {
-        end--;
-    }
-
-    // Terminate the trimmed string
-    *(end + 1) = '\0';
-
-    // Move trimmed content to the beginning
-    memmove(str, start, strlen(start) + 1);
-}
-
-void build_request(const char *cmd, const char *args[], int argc, char *request_buffer, size_t buffer_size) {
-    size_t offset = 0;
-
-    request_buffer[0] = '\0';
-
-    int written = snprintf(request_buffer, buffer_size, "%s", cmd);
-
-    if (written < 0 || (size_t)written >= buffer_size) {
-        return;
-    }
-
-    offset = (size_t)written;
-
-    for (int i = 0; i < argc; i++) {
-        written = snprintf(request_buffer + offset, buffer_size - offset, " %s", args[i]);
-
-        if (written < 0 || (size_t)written >= buffer_size - offset) {
-            request_buffer[0] = '\0';
-            return;
-        }
-
-        offset += (size_t)written;
+    if (start != str) {
+        memmove(str, start, strlen(start) + 1);
     }
 }
 
-void parse_response(const char *response, int *code, char *body, size_t body_size) {
-    if (response == NULL || code == NULL || body == NULL || body_size == 0) {
-        return;
+bool client_prompt(const char *label, char *buf, size_t size)
+{
+    if (buf == NULL || size == 0) {
+        return false;
     }
-
-    body[0] = '\0';
-    *code = -1;
-
-    if (strlen(response) < 3) {
-        return;
+    printf("%s", label);
+    fflush(stdout);
+    if (fgets(buf, (int)size, stdin) == NULL) {
+        return false;
     }
-
-    // Parse response code
-    char code_str[4];
-    memcpy(code_str, response, 3);
-    code_str[3] = '\0';
-
-    for (int i = 0; i < 3; i++) {
-        if (code_str[i] < '0' || code_str[i] > '9') {
-            return;
-        }
-    }
-
-    *code = atoi(code_str);
-
-    // Find body start
-    const char *body_start = strstr(response, "\r\n");
-
-    if (body_start == NULL) {
-        *code = -1;
-        return;
-    }
-
-    body_start += 2;
-
-    // Find body end
-    const char *body_end = strstr(body_start, "\r\n\r\n");
-
-    if (body_end == NULL) {
-        *code = -1;
-        return;
-    }
-
-    // Copy body
-    size_t body_length = body_end - body_start;
-
-    if (body_length >= body_size) {
-        *code = -1;
-        return;
-    }
-
-    memcpy(body, body_start, body_length);
-    body[body_length] = '\0';
+    client_trim(buf);
+    return true;
 }
 
+int client_connect_tcp(const char *host, uint16_t port)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        perror("socket");
+        return -1;
+    }
 
-int send_all(int socket_fd, const void *data, size_t length) {
-    const char *ptr = (const char *)data;
-    size_t total_sent = 0;
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
 
-    while (total_sent < length) {
-        ssize_t sent = send(socket_fd, ptr + total_sent, length - total_sent, 0);
+    if (inet_pton(AF_INET, host, &addr.sin_addr) <= 0) {
+        fprintf(stderr, "Invalid IPv4 address: %s\n", host);
+        close(fd);
+        return -1;
+    }
 
-        if (sent < 0) {
-            if (errno == EINTR) continue;
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        perror("connect");
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int client_parse_code(const char *resp_line)
+{
+    if (resp_line == NULL || strlen(resp_line) < 3) {
+        return -1;
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (!isdigit((unsigned char)resp_line[i])) {
             return -1;
         }
+    }
+    char buf[4] = { resp_line[0], resp_line[1], resp_line[2], '\0' };
+    return atoi(buf);
+}
 
-        if (sent == 0) {
-            return -1;
-        }
-
-        total_sent += sent;
+int client_send_and_read(ClientSession *sess, const char *cmd_line, char *resp_buf, size_t resp_size)
+{
+    if (sess == NULL || cmd_line == NULL || resp_buf == NULL || resp_size == 0) {
+        return -1;
     }
 
+    size_t len = strlen(cmd_line);
+    if (net_send_all(sess->socket_fd, cmd_line, len) != (ssize_t)len) {
+        fprintf(stderr, "Failed to send command to server.\n");
+        return -1;
+    }
+
+    int rc = net_read_line_blocking(sess->socket_fd, &sess->stream, resp_buf, resp_size);
+    return (rc <= 0) ? 0 : 1;
+}
+
+/* Gui lenh PASV, doc port p1*256+p2 va mo ket noi TCP thu hai (Data Connection) */
+int client_open_pasv_data(ClientSession *sess)
+{
+    char resp[PROTO_MAX_LINE_LEN];
+    if (client_send_and_read(sess, "PASV\r\n", resp, sizeof(resp)) <= 0) {
+        return -1;
+    }
+
+    unsigned int h1, h2, h3, h4, p1, p2;
+    if (sscanf(resp, "227 Entering Passive Mode (%u,%u,%u,%u,%u,%u)",
+               &h1, &h2, &h3, &h4, &p1, &p2) != 6) {
+        printf("<< %s\n", resp);
+        return -1;
+    }
+
+    return client_connect_tcp(sess->server_host, (uint16_t)(p1 * 256U + p2));
+}
+
+int client_read_data_to_buffer(int data_fd, char **out_buf, size_t *out_len)
+{
+    if (data_fd < 0 || out_buf == NULL || out_len == NULL) {
+        return -1;
+    }
+
+    size_t cap = 4096, len = 0;
+    char *buf = malloc(cap);
+    if (buf == NULL) {
+        return -1;
+    }
+
+    for (;;) {
+        if (len + 4096 + 1 > cap) {
+            cap *= 2;
+            char *grown = realloc(buf, cap);
+            if (grown == NULL) {
+                free(buf);
+                return -1;
+            }
+            buf = grown;
+        }
+        ssize_t n = recv(data_fd, buf + len, 4096, 0);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            break;
+        }
+        len += (size_t)n;
+    }
+
+    buf[len] = '\0';
+    *out_buf = buf;
+    *out_len = len;
     return 0;
 }
 
-int recv_all(int socket_fd, void *buffer, size_t length) {
-    char *ptr = (char *)buffer;
-    size_t total_received = 0;
+int client_exec_simple(ClientSession *sess, const char *cmd_line)
+{
+    char resp[PROTO_MAX_LINE_LEN];
+    if (client_send_and_read(sess, cmd_line, resp, sizeof(resp)) <= 0) {
+        return 1;
+    }
+    printf("<< %s\n", resp);
+    return 0;
+}
 
-    while (total_received < length) {
-        ssize_t received = recv(socket_fd, ptr + total_received, length - total_received, 0);
-
-        if (received < 0) {
-            if (errno == EINTR) continue;
-            return -1;
+int client_run_pasv_list(ClientSession *sess, const char *cmd_line, const char *header)
+{
+    int dfd = client_open_pasv_data(sess);
+    char resp[PROTO_MAX_LINE_LEN];
+    if (client_send_and_read(sess, cmd_line, resp, sizeof(resp)) <= 0) {
+        if (dfd >= 0) {
+            close(dfd);
         }
-
-        if (received == 0) {
-            return -1;
-        }
-
-        total_received += received;
+        return 1;
     }
 
+    if (client_parse_code(resp) != RESP_TRANSFER_READY) {
+        if (dfd >= 0) {
+            close(dfd);
+        }
+        printf("<< %s\n", resp);
+        return 0;
+    }
+
+    char *data = NULL;
+    size_t len = 0;
+    if (dfd >= 0) {
+        (void)client_read_data_to_buffer(dfd, &data, &len);
+        close(dfd);
+    }
+
+    if (net_read_line_blocking(sess->socket_fd, &sess->stream, resp, sizeof(resp)) <= 0) {
+        free(data);
+        return 1;
+    }
+    printf("<< %s\n", resp);
+    if (data != NULL && len > 0) {
+        if (header != NULL) {
+            printf("%s\n", header);
+        }
+        printf("%s", data);
+    } else if (header != NULL) {
+        puts("(empty)");
+    }
+    free(data);
     return 0;
 }
