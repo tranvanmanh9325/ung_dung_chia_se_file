@@ -1,170 +1,273 @@
 #include "request_repo.h"
 
-#include <libpq-fe.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "../database.h"
 
-static const char * const QUERY_CHECK_PENDING_REQUEST =
-    "SELECT EXISTS ("
-    "    SELECT 1 FROM requests "
-    "    WHERE group_id = $1 AND requester_id = $2 AND status = 'PENDING'"
-    ");";
+/* ============================================================
+ * SQL QUERIES
+ * ============================================================ */
 
-static const char * const QUERY_CREATE_JOIN_REQUEST =
-    "INSERT INTO requests (group_id, requester_id, message) "
-    "VALUES ($1, $2, $3) "
+static const char* QUERY_CREATE_REQUEST =
+    "INSERT INTO requests (requester_id, group_id) "
+    "VALUES ($1, $2) "
+    "ON CONFLICT (requester_id, group_id) WHERE status = 'PENDING' "
+    "DO NOTHING "
     "RETURNING id;";
 
-static const char * const QUERY_LIST_PENDING_REQUESTS =
-    "SELECT r.id, r.message, r.requester_id, u.name, r.group_id, r.status, r.created_at "
-    "FROM requests r "
-    "JOIN users u ON u.id = r.requester_id "
-    "WHERE r.group_id = $1 AND r.status = 'PENDING' "
-    "ORDER BY r.created_at ASC, r.id ASC;";
+static const char* QUERY_GET_ALL_PENDING_REQUESTS =
+    "SELECT id, requester_id, group_id, status, created_at "
+    "FROM requests "
+    "WHERE group_id = $1 "
+    "  AND status = 'PENDING' "
+    "ORDER BY created_at ASC;";
 
-/* CTE cap nhat trang thai PENDING -> ACCEPTED/REJECTED va tu dong them thanh vien neu ACCEPTED */
-static const char * const QUERY_PROCESS_JOIN_REQUEST =
-    "WITH processed AS ("
+static const char* QUERY_PROCESS_REQUEST =
+    "WITH processed AS ( "
     "    UPDATE requests "
-    "    SET status = $1 "
-    "    WHERE group_id = $2 AND requester_id = $3 AND status = 'PENDING' "
-    "    RETURNING requester_id, group_id"
+    "    SET status = CASE "
+    "        WHEN $1 = 'ACCEPT' THEN 'ACCEPTED' "
+    "        WHEN $1 = 'REJECT' THEN 'REJECTED' "
+    "    END "
+    "    WHERE group_id = $2 "
+    "      AND requester_id = $3 "
+    "      AND status = 'PENDING' "
+    "    RETURNING requester_id, group_id "
     "), "
-    "added AS ("
+    "inserted_member AS ( "
     "    INSERT INTO users_groups (user_id, group_id, is_owner) "
     "    SELECT requester_id, group_id, FALSE "
     "    FROM processed "
-    "    WHERE $1 = 'ACCEPTED' "
-    "    ON CONFLICT (user_id, group_id) DO NOTHING"
+    "    WHERE $1 = 'ACCEPT' "
+    "    ON CONFLICT (user_id, group_id) DO NOTHING "
     ") "
-    "SELECT EXISTS (SELECT 1 FROM processed);";
+    "SELECT requester_id FROM processed;";
 
-int check_pending_request_exists(PGconn *conn, long group_id, long requester_id, bool *exists)
+static const char* QUERY_CHECK_REQUEST_EXISTS =
+    "SELECT EXISTS ("
+    "    SELECT 1 "
+    "    FROM requests "
+    "    WHERE requester_id = $1 "
+    "      AND group_id = $2 "
+    "      AND status = 'PENDING'"
+    ");";
+
+/* ============================================================
+ * CREATE NEW REQUEST
+ * ============================================================ */
+
+long create_request(PGconn *conn, long requester_id, long group_id)
 {
-    if (conn == NULL || group_id <= 0 || requester_id <= 0 || exists == NULL) {
+    if (conn == NULL || requester_id <= 0 || group_id <= 0) {
         return -1;
     }
 
-    *exists = false;
-    char g_buf[32];
-    char u_buf[32];
-    snprintf(g_buf, sizeof(g_buf), "%ld", group_id);
-    snprintf(u_buf, sizeof(u_buf), "%ld", requester_id);
+    char requester_id_str[32];
+    char group_id_str[32];
 
-    const char *params[] = { g_buf, u_buf };
+    snprintf(requester_id_str, sizeof(requester_id_str), "%ld", requester_id);
+    snprintf(group_id_str, sizeof(group_id_str), "%ld", group_id);
+
+    const char *params[] = {
+        requester_id_str,
+        group_id_str
+    };
+
     PGresult *result = NULL;
-    if (db_execute(conn, QUERY_CHECK_PENDING_REQUEST, 2, params, &result) != DB_EXECUTE_SUCCESS) {
+
+    if (db_execute(conn, QUERY_CREATE_REQUEST, 2, params, &result)
+        != DB_EXECUTE_SUCCESS) {
         return -1;
     }
 
-    if (PQntuples(result) > 0) {
-        *exists = (strcmp(PQgetvalue(result, 0, 0), "t") == 0);
+    if (PQntuples(result) == 0) {
+        PQclear(result);
+        return 0; /* A pending request already exists. */
     }
 
-    PQclear(result);
-    return 0;
-}
-
-int create_join_request(PGconn *conn, long group_id, long requester_id, const char *message, long *out_request_id)
-{
-    if (conn == NULL || group_id <= 0 || requester_id <= 0) {
-        return -1;
-    }
-
-    char g_buf[32];
-    char u_buf[32];
-    snprintf(g_buf, sizeof(g_buf), "%ld", group_id);
-    snprintf(u_buf, sizeof(u_buf), "%ld", requester_id);
-    const char *msg = (message != NULL) ? message : "";
-
-    const char *params[] = { g_buf, u_buf, msg };
-    PGresult *result = NULL;
-    if (db_execute(conn, QUERY_CREATE_JOIN_REQUEST, 3, params, &result) != DB_EXECUTE_SUCCESS) {
-        return -1;
-    }
-
-    if (PQntuples(result) <= 0) {
+    if (PQntuples(result) != 1) {
         PQclear(result);
         return -1;
     }
 
-    if (out_request_id != NULL) {
-        *out_request_id = atol(PQgetvalue(result, 0, 0));
-    }
-
+    long request_id = strtol(PQgetvalue(result, 0, 0), NULL, 10);
     PQclear(result);
-    return 0;
+
+    return request_id;
 }
 
-int list_pending_requests(PGconn *conn, long group_id, Request **out_requests, int *out_count)
-{
-    if (conn == NULL || group_id <= 0 || out_requests == NULL || out_count == NULL) {
+/* ============================================================
+ * GET ALL PENDING REQUESTS
+ * ============================================================ */
+
+int get_all_pending_requests(
+    PGconn* conn,
+    long group_id,
+    Request** requests
+) {
+    if (conn == NULL || group_id <= 0 || requests == NULL) {
         return -1;
     }
 
-    *out_requests = NULL;
-    *out_count = 0;
+    *requests = NULL;
 
-    char g_buf[32];
-    snprintf(g_buf, sizeof(g_buf), "%ld", group_id);
-    const char *params[] = { g_buf };
-    PGresult *result = NULL;
+    char group_id_str[32];
+    snprintf(group_id_str, sizeof(group_id_str), "%ld", group_id);
 
-    if (db_execute(conn, QUERY_LIST_PENDING_REQUESTS, 1, params, &result) != DB_EXECUTE_SUCCESS) {
+    const char* params[] = { group_id_str };
+    PGresult* result = NULL;
+
+    if (db_execute(
+        conn,
+        QUERY_GET_ALL_PENDING_REQUESTS,
+        1,
+        params,
+        &result
+    ) != DB_EXECUTE_SUCCESS) {
         return -1;
     }
 
     int count = PQntuples(result);
-    if (count > 0) {
-        *out_requests = calloc((size_t)count, sizeof(Request));
-        if (*out_requests == NULL) {
-            PQclear(result);
-            return -1;
-        }
-        for (int i = 0; i < count; i++) {
-            (*out_requests)[i].id = atol(PQgetvalue(result, i, 0));
-            snprintf((*out_requests)[i].message, sizeof((*out_requests)[i].message), "%s", PQgetvalue(result, i, 1));
-            (*out_requests)[i].requester_id = atol(PQgetvalue(result, i, 2));
-            snprintf((*out_requests)[i].requester_name, sizeof((*out_requests)[i].requester_name), "%s", PQgetvalue(result, i, 3));
-            (*out_requests)[i].group_id = atol(PQgetvalue(result, i, 4));
-            snprintf((*out_requests)[i].status, sizeof((*out_requests)[i].status), "%s", PQgetvalue(result, i, 5));
-            snprintf((*out_requests)[i].created_at, sizeof((*out_requests)[i].created_at), "%s", PQgetvalue(result, i, 6));
-        }
+
+    if (count == 0) {
+        PQclear(result);
+        return 0;
     }
 
-    *out_count = count;
+    *requests = calloc((size_t)count, sizeof(Request));
+
+    if (*requests == NULL) {
+        PQclear(result);
+        return -1;
+    }
+
+    for (int i = 0; i < count; i++) {
+        (*requests)[i].id =
+            strtol(PQgetvalue(result, i, 0), NULL, 10);
+
+        (*requests)[i].requester_id =
+            strtol(PQgetvalue(result, i, 1), NULL, 10);
+
+        (*requests)[i].group_id =
+            strtol(PQgetvalue(result, i, 2), NULL, 10);
+
+        snprintf(
+            (*requests)[i].status,
+            sizeof((*requests)[i].status),
+            "%s",
+            PQgetvalue(result, i, 3)
+        );
+
+        snprintf(
+            (*requests)[i].created_at,
+            sizeof((*requests)[i].created_at),
+            "%s",
+            PQgetvalue(result, i, 4)
+        );
+    }
+
+    PQclear(result);
+    return count;
+}
+
+/* ============================================================
+ * PROCESS REQUEST
+ * ============================================================ */
+
+int process_request(
+    PGconn* conn,
+    long group_id,
+    long user_id,
+    const char* action
+) {
+    if (conn == NULL ||
+        group_id <= 0 ||
+        user_id <= 0 ||
+        action == NULL) {
+        return -1;
+    }
+
+    if (strcmp(action, "ACCEPT") != 0 &&
+        strcmp(action, "REJECT") != 0) {
+        return -1;
+    }
+
+    char group_id_str[32];
+    char user_id_str[32];
+
+    snprintf(group_id_str, sizeof(group_id_str), "%ld", group_id);
+    snprintf(user_id_str, sizeof(user_id_str), "%ld", user_id);
+
+    const char* params[] = {
+        action,
+        group_id_str,
+        user_id_str
+    };
+
+    PGresult* result = NULL;
+
+    if (db_execute(
+        conn,
+        QUERY_PROCESS_REQUEST,
+        3,
+        params,
+        &result
+    ) != DB_EXECUTE_SUCCESS) {
+        return -1;
+    }
+
+    if (PQntuples(result) == 0) {
+        PQclear(result);
+        return 1;
+    }
+
     PQclear(result);
     return 0;
 }
 
-int process_join_request(PGconn *conn, long group_id, long requester_id, const char *action, bool *found)
-{
-    if (conn == NULL || group_id <= 0 || requester_id <= 0 || action == NULL || found == NULL) {
-        return -1;
-    }
-    if (strcmp(action, "ACCEPTED") != 0 && strcmp(action, "REJECTED") != 0) {
+/* ============================================================
+ * CHECK IF THERE IS ALREADY A PENDING REQUEST
+ * ============================================================ */
+
+int check_request_exists(
+    PGconn *conn,
+    long requester_id,
+    long group_id,
+    bool *exists
+) {
+    if (conn == NULL || requester_id <= 0 || group_id <= 0 || exists == NULL) {
         return -1;
     }
 
-    *found = false;
-    char g_buf[32];
-    char u_buf[32];
-    snprintf(g_buf, sizeof(g_buf), "%ld", group_id);
-    snprintf(u_buf, sizeof(u_buf), "%ld", requester_id);
+    *exists = false;
 
-    const char *params[] = { action, g_buf, u_buf };
+    char requester_id_str[32];
+    char group_id_str[32];
+
+    snprintf(requester_id_str, sizeof(requester_id_str), "%ld", requester_id);
+    snprintf(group_id_str, sizeof(group_id_str), "%ld", group_id);
+
+    const char *params[] = {
+        requester_id_str,
+        group_id_str
+    };
+
     PGresult *result = NULL;
-    if (db_execute(conn, QUERY_PROCESS_JOIN_REQUEST, 3, params, &result) != DB_EXECUTE_SUCCESS) {
+
+    if (db_execute(conn, QUERY_CHECK_REQUEST_EXISTS, 2, params, &result)
+        != DB_EXECUTE_SUCCESS) {
         return -1;
     }
 
-    if (PQntuples(result) > 0) {
-        *found = (strcmp(PQgetvalue(result, 0, 0), "t") == 0);
+    if (PQntuples(result) != 1) {
+        PQclear(result);
+        return -1;
     }
 
+    *exists = (strcmp(PQgetvalue(result, 0, 0), "t") == 0);
     PQclear(result);
+
     return 0;
 }

@@ -12,3 +12,5 @@ coverage/
 .DS_Store
 logs/
 .vscode/
+.json
+root/

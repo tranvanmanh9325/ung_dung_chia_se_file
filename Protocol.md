@@ -114,6 +114,7 @@ Các ID trong command được biểu diễn bằng số nguyên dương tương
 | `226` | `Group Information Retrieved` | Lấy thông tin nhóm thành công. |
 | `227` | `Group Left` | Rời nhóm thành công. |
 | `228` | `Member Removed` | Xóa thành viên khỏi nhóm thành công. |
+| `229` | `Search Success` | Tìm kiếm nhóm thành công. |
 | `550` | `Group Name Missing` | Chưa cung cấp tên nhóm. |
 | `551` | `Group Not Found` | Không tìm thấy nhóm. |
 | `552` | `Group Already Joined` | Người dùng đã là thành viên của nhóm. |
@@ -288,6 +289,7 @@ GROUP_CREATE <group_name>
 **Trả về:**
 
 - `220 Creation Successful`: Tạo nhóm thành công.
+- Response có thêm một dòng chứa `group_id` của nhóm vừa tạo.
 - `550 Group Name Missing`: Chưa cung cấp tên nhóm.
 - `500 Server Error`: Lỗi Server.
 
@@ -303,11 +305,25 @@ GROUP_LIST
 
 1. Kiểm tra người dùng đã đăng nhập chưa.
 2. Truy vấn các nhóm mà người dùng là thành viên.
-3. Trả về ID, tên nhóm và vai trò của người dùng trong từng nhóm.
+3. Trả về ID nhóm, tên nhóm, ID trưởng nhóm và thời gian tạo nhóm.
 
 **Trả về:**
 
 - `225 Group Listed`: Liệt kê thành công.
+- `500 Server Error`: Lỗi Server.
+
+### 3.5.1. Tìm kiếm nhóm
+
+**Request:**
+
+```text
+SEARCH_GROUP <keyword>
+```
+
+**Trả về:**
+
+- `229 Search Success`: Tìm kiếm thành công; mỗi dòng có dạng `group_id|name|owner_id|created_at`.
+- `515 User Not Authenticated`: Session chưa đăng nhập.
 - `500 Server Error`: Lỗi Server.
 
 ### 3.6. Lấy thông tin nhóm
@@ -412,6 +428,7 @@ REQUEST_PROCESS <group_id> <user_id> <action>
 
 Trong đó:
 
+- UI gửi `group_id` trực tiếp trong command; không cần chọn hoặc lưu nhóm hiện tại trong Session để xử lý yêu cầu.
 - `action = ACCEPT`: Chấp nhận yêu cầu.
 - `action = REJECT`: Từ chối yêu cầu.
 
@@ -852,22 +869,22 @@ Di chuyển thư mục ID `15` vào thư mục ID `20`.
 **Request:**
 
 ```text
-UPLOAD <filename> <file_size>
+UPLOAD <group_id> <parent_id> <filename> <file_size>
 ```
 
-File được upload vào thư mục hiện tại trong Session.
+`group_id` là group nhận file. `parent_id` là ID của entry thư mục nhận file; dùng `0` để upload trực tiếp vào thư mục gốc của group. Server kiểm tra người dùng là thành viên của `group_id` và parent thuộc group đó, đồng thời có type `DIRECTORY`. UI chịu trách nhiệm chọn group và thư mục người dùng đang xem.
 
 **Quy trình xử lý:**
 
 1. Kiểm tra người dùng đã đăng nhập chưa.
-2. Kiểm tra người dùng là thành viên của nhóm hiện tại.
+2. Kiểm tra người dùng là thành viên của `group_id`.
 3. Kiểm tra tên file và kích thước file hợp lệ.
-4. Kiểm tra file cùng tên đã tồn tại trong thư mục hiện tại chưa.
-5. Chuẩn bị Data Connection để nhận dữ liệu.
+4. Kiểm tra parent thuộc `group_id` và có type `DIRECTORY` (hoặc là thư mục gốc của group đó khi `parent_id` bằng `0`).
+5. Kiểm tra file cùng tên đã tồn tại trong parent chưa.
 6. Thông báo Server đã sẵn sàng nhận file.
-7. Client truyền nội dung file qua Data Connection.
+7. Client truyền nội dung file qua kết nối client hiện tại.
 8. Server ghi dữ liệu theo từng buffer, không nạp toàn bộ file vào RAM.
-9. Sau khi nhận đủ dữ liệu, đóng Data Connection và tạo metadata file trong database.
+9. Sau khi nhận đủ dữ liệu, tạo metadata file trong database.
 10. Ghi log và trả kết quả.
 
 **Trả về:**
@@ -890,8 +907,10 @@ File được upload vào thư mục hiện tại trong Session.
 **Request:**
 
 ```text
-DOWNLOAD <file_id>
+DOWNLOAD <entry_id>
 ```
+
+`entry_id` là ID của file cần tải. Server tra cứu file theo ID trong group hiện tại; UI chịu trách nhiệm chỉ gửi ID của file người dùng đang xem.
 
 **Quy trình xử lý:**
 
@@ -899,10 +918,10 @@ DOWNLOAD <file_id>
 2. Kiểm tra file tồn tại và thuộc nhóm hiện tại.
 3. Kiểm tra người dùng có quyền truy cập nhóm chứa file không.
 4. Xác định kích thước file.
-5. Chuẩn bị Data Connection.
+5. Chuẩn bị kết nối truyền dữ liệu.
 6. Thông báo Server đã sẵn sàng gửi file.
-7. Server truyền nội dung file qua Data Connection.
-8. Sau khi truyền hoàn tất, đóng Data Connection và ghi log.
+7. Server truyền nội dung file qua kết nối client hiện tại.
+8. Sau khi truyền hoàn tất, ghi log.
 
 **Trả về:**
 
@@ -1130,13 +1149,13 @@ Data Connection được sử dụng cho:
 
 ```text
 Client -> Server:
-UPLOAD report.pdf 104857600
+UPLOAD 4 0 report.pdf 104857600
 
 Server -> Client:
 260 Transfer Ready
 
 Client -> Server:
-[Binary Data - 104857600 bytes]
+[Binary Data - 104857600 bytes on the client connection]
 
 Server -> Client:
 252 File Upload Successful

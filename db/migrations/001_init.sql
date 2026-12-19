@@ -28,7 +28,6 @@ CREATE TABLE IF NOT EXISTS groups (
 CREATE TABLE IF NOT EXISTS users_groups (
     user_id BIGINT NOT NULL,
     group_id BIGINT NOT NULL,
-    is_owner BOOLEAN NOT NULL DEFAULT FALSE,
 
     PRIMARY KEY (user_id, group_id),
 
@@ -40,9 +39,6 @@ CREATE TABLE IF NOT EXISTS users_groups (
         REFERENCES groups(id)
         ON DELETE CASCADE
 );
-
-ALTER TABLE users_groups
-    ADD COLUMN IF NOT EXISTS is_owner BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE IF NOT EXISTS entries (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -58,6 +54,7 @@ CREATE TABLE IF NOT EXISTS entries (
 
     UNIQUE (id, group_id),
     UNIQUE (group_id, path),
+    CONSTRAINT entries_path_starts_with_root CHECK (path LIKE 'root/%'),
 
     FOREIGN KEY (uploader_id)
         REFERENCES users(id)
@@ -79,7 +76,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_entries_unique_name_in_parent
 CREATE TABLE IF NOT EXISTS requests (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
 
-    message VARCHAR(255) NOT NULL DEFAULT '',
+    message VARCHAR(255) NOT NULL,
 
     requester_id BIGINT NOT NULL,
     group_id BIGINT NOT NULL,
@@ -130,7 +127,7 @@ CREATE TABLE IF NOT EXISTS invites (
     CHECK (owner_id <> invitee_id)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_invites_unique_pending
+CREATE UNIQUE INDEX IF NOT EXISTS idx_invites_unique_pending_per_group_invitee
     ON invites (group_id, invitee_id)
     WHERE status = 'PENDING';
 

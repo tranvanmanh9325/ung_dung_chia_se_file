@@ -5,7 +5,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "../../src/server/util/session.h"
+#include "../../src/server/session.h"
 
 static void test_session_lifecycle(void)
 {
