@@ -192,6 +192,7 @@ int count_sessions(Session** head, pthread_mutex_t* session_mutex) {
 
     while (current != NULL) {
         count++;
+        current = current->next;
     }
 
     pthread_mutex_unlock(session_mutex);

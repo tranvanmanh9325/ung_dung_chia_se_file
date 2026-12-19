@@ -1,7 +1,7 @@
 #include "client_handler.h"
 #include "file_handlers.h"
 #include "../util/server_utils.h"
-#include "../../common/constants.h"s
+#include "../../common/constants.h"
 #include "group_handlers.h"
 #include "../db/database.h"
 #include "../main.h"
@@ -220,7 +220,5 @@ void* handle_client(void* arg) {
     }
 
     db_disconnect(conn);
-    remove_session(&head, client_fd, &session_mutex);
-    close(client_fd);
     return NULL;
 }
