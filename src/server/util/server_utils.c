@@ -185,10 +185,15 @@ Session* get_session(Session **head, int client_fd, pthread_mutex_t *session_mut
 
 
 int count_sessions(Session** head, pthread_mutex_t* session_mutex) {
+    if (head == NULL || session_mutex == NULL) {
+        return 0;
+    }
+
     int count = 0;
+
     pthread_mutex_lock(session_mutex);
 
-    Session *current = *head;
+    Session* current = *head;
 
     while (current != NULL) {
         count++;
