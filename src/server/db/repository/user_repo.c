@@ -37,6 +37,12 @@ static const char * const QUERY_GET_USER_BY_ID =
     "FROM users "
     "WHERE id = $1;";
 
+static const char * const QUERY_UPDATE_USERNAME =
+    "UPDATE users "
+    "SET name = $2 "
+    "WHERE id = $1 "
+    "RETURNING id;";
+
 static const char * const QUERY_GET_USER_HASH_BY_ID =
     "SELECT password "
     "FROM users "
@@ -253,45 +259,42 @@ int get_user_by_id(PGconn *conn, long user_id, User *out_user, bool *found)
     return 0;
 }
 
-int update_user_password(PGconn *conn,
-                         long user_id,
-                         const char *old_password_plain,
-                         const char *new_password_plain,
-                         bool *old_matched)
+int update_username(PGconn *conn, long user_id, const char *new_username, bool *updated)
 {
-    if (conn == NULL || user_id <= 0 || old_password_plain == NULL ||
-        new_password_plain == NULL || old_matched == NULL) {
+    if (conn == NULL || user_id <= 0 || new_username == NULL || updated == NULL) {
         return -1;
     }
 
-    *old_matched = false;
+    *updated = false;
+    char id_buf[32];
+    snprintf(id_buf, sizeof(id_buf), "%ld", user_id);
+    const char *params[] = { id_buf, new_username };
+    PGresult *result = NULL;
+
+    if (db_execute(conn, QUERY_UPDATE_USERNAME, 2, params, &result) == DB_EXECUTE_FAILED) {
+        return -1;
+    }
+
+    *updated = PQntuples(result) > 0;
+    PQclear(result);
+    return 0;
+}
+
+int change_password(
+    PGconn *conn,
+    long user_id,
+    const char *new_password_plain)
+{
+    if (conn == NULL || user_id <= 0 || new_password_plain == NULL) {
+        return -1;
+    }
+
     if (sodium_init() < 0) {
         return -1;
     }
 
     char id_buf[32];
     snprintf(id_buf, sizeof(id_buf), "%ld", user_id);
-    const char *sel_params[] = { id_buf };
-    PGresult *sel_res = NULL;
-
-    if (db_execute(conn, QUERY_GET_USER_HASH_BY_ID, 1, sel_params, &sel_res) == DB_EXECUTE_FAILED) {
-        return -1;
-    }
-    if (PQntuples(sel_res) == 0) {
-        PQclear(sel_res);
-        return -1;
-    }
-
-    const char *current_hash = PQgetvalue(sel_res, 0, 0);
-    bool match = (current_hash != NULL &&
-                  crypto_pwhash_str_verify(current_hash, old_password_plain,
-                                           strlen(old_password_plain)) == 0);
-    PQclear(sel_res);
-
-    if (!match) {
-        return 0;
-    }
-
     char new_hash[crypto_pwhash_STRBYTES];
     if (crypto_pwhash_str(
             new_hash,
@@ -307,8 +310,10 @@ int update_user_password(PGconn *conn,
     if (db_execute(conn, QUERY_UPDATE_USER_PASSWORD, 2, upd_params, &upd_res) == DB_EXECUTE_FAILED) {
         return -1;
     }
+    if (PQcmdTuples(upd_res)[0] == '0') {
+        PQclear(upd_res);
+        return -1;
+    }
     PQclear(upd_res);
-
-    *old_matched = true;
     return 0;
 }

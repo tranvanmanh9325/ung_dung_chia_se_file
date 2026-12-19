@@ -1,14 +1,6 @@
 #ifndef CLIENT_HANDLER_H
 #define CLIENT_HANDLER_H
 
-// Authentication
-void handle_register(int client_fd);
-void handle_login(int client_fd);
-void handle_logout(int client_fd);
-
-// Files
-
-
 // Directories
 void handle_create_directory(int client_fd);
 void handle_see_directory(int client_fd, void* output);

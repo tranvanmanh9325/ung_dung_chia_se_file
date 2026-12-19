@@ -95,11 +95,15 @@ Các ID trong command được biểu diễn bằng số nguyên dương tương
 | `210` | `Register Successful` | Đăng ký tài khoản thành công. |
 | `211` | `Login Successful` | Đăng nhập thành công. |
 | `212` | `Logout Successful` | Đăng xuất thành công. |
+| `213` | `User Information Retrieved` | Lấy thông tin người dùng hiện tại thành công. |
+| `214` | `Username Changed` | Đổi username thành công. |
+| `215` | `Password Changed` | Đổi password thành công. |
 | `510` | `User Existed` | Username đã được sử dụng. |
 | `511` | `Authentication Failed` | Username hoặc password không chính xác. |
 | `512` | `Username Missing` | Chưa cung cấp username. |
 | `513` | `Password Missing` | Chưa cung cấp password. |
 | `514` | `Already Authenticated` | Người dùng đã đăng nhập. |
+| `516` | `Username Already Taken` | Username mới đã được sử dụng. |
 
 ### 2.4. Response code cho quản lý nhóm
 
@@ -179,6 +183,7 @@ Các ID trong command được biểu diễn bằng số nguyên dương tương
 | `261` | `Transfer Started` | Bắt đầu truyền file. |
 | `262` | `Transfer Complete` | Hoàn tất truyền file. |
 | `263` | `Transfer Cancelled` | Hủy truyền file thành công. |
+| `264` | `Passive Data Connection Ready` | Server đã mở listener và gửi endpoint cho Data Connection. |
 | `400` | `Connection Interrupted` | Kết nối bị gián đoạn. |
 | `401` | `Connection Timeout` | Kết nối bị timeout. |
 | `402` | `Transfer Interrupted` | Quá trình truyền file bị gián đoạn. |
@@ -269,7 +274,99 @@ LOGOUT
 - `452 Session Invalid`: Session không hợp lệ.
 - `500 Server Error`: Lỗi Server.
 
-### 3.4. Tạo nhóm chia sẻ
+### 3.4. Lấy thông tin người dùng hiện tại
+
+**Request:**
+
+```text
+WHOAMI
+```
+
+Lệnh này không nhận tham số. Server xác định người dùng từ Session đã xác thực, không nhận `user_id` từ Client.
+
+**Quy trình xử lý:**
+
+1. Kiểm tra Session hiện tại hợp lệ và người dùng đã đăng nhập.
+2. Truy vấn thông tin tài khoản theo `user_id` lưu trong Session.
+3. Gửi response header, sau đó gửi thông tin người dùng dưới dạng các dòng văn bản trên Control Connection.
+
+**Response thành công:**
+
+```text
+213 User Information Retrieved\r\n
+ID|123
+Name|alice
+```
+
+Body gồm ID và tên người dùng theo đúng thứ tự trên. Mỗi dòng trong body kết thúc bằng `\r\n`.
+
+**Trả về:**
+
+- `213 User Information Retrieved <user_json>`: Lấy thông tin thành công.
+- `515 User Not Authenticated`: Người dùng chưa đăng nhập.
+- `452 Session Invalid`: Session không hợp lệ.
+- `500 Server Error`: Lỗi Server.
+
+### 3.5. Đổi username
+
+**Request:**
+
+```text
+CHANGE_USERNAME <new_username>
+```
+
+**Quy trình xử lý:**
+
+1. Kiểm tra Session hiện tại hợp lệ và người dùng đã đăng nhập.
+2. Kiểm tra username mới đã được cung cấp và chưa được tài khoản khác sử dụng.
+3. Cập nhật `users.name` cho `user_id` trong Session và trả username mới trong response body.
+
+**Response thành công:**
+
+```text
+214 Username Changed\r\n
+new_username\r\n
+\r\n
+```
+
+**Trả về:**
+
+- `214 Username Changed`: Đổi username thành công.
+- `512 Username Missing`: Chưa cung cấp username.
+- `516 Username Already Taken`: Username mới đã được sử dụng.
+- `515 User Not Authenticated`: Người dùng chưa đăng nhập.
+- `452 Session Invalid`: Session không hợp lệ.
+- `500 Server Error`: Lỗi Server.
+
+### 3.6. Đổi password
+
+**Request:**
+
+```text
+CHANGE_PASSWORD <new_password>
+```
+
+**Quy trình xử lý:**
+
+1. Kiểm tra Session hiện tại hợp lệ và người dùng đã đăng nhập.
+2. Kiểm tra password mới đã được cung cấp.
+3. Tạo password hash an toàn và cập nhật `users.password` cho `user_id` trong Session. Không đưa password hoặc password hash vào response.
+
+**Response thành công:**
+
+```text
+215 Password Changed\r\n
+```
+
+**Trả về:**
+
+- `215 Password Changed`: Đổi password thành công.
+- `513 Password Missing`: Chưa cung cấp password.
+- `515 User Not Authenticated`: Người dùng chưa đăng nhập.
+- `452 Session Invalid`: Session không hợp lệ.
+- `500 Server Error`: Lỗi Server.
+
+### 3.7. Tạo nhóm chia sẻ
 
 **Request:**
 
@@ -881,15 +978,17 @@ UPLOAD <group_id> <parent_id> <filename> <file_size>
 3. Kiểm tra tên file và kích thước file hợp lệ.
 4. Kiểm tra parent thuộc `group_id` và có type `DIRECTORY` (hoặc là thư mục gốc của group đó khi `parent_id` bằng `0`).
 5. Kiểm tra file cùng tên đã tồn tại trong parent chưa.
-6. Thông báo Server đã sẵn sàng nhận file.
-7. Client truyền nội dung file qua kết nối client hiện tại.
-8. Server ghi dữ liệu theo từng buffer, không nạp toàn bộ file vào RAM.
-9. Sau khi nhận đủ dữ liệu, tạo metadata file trong database.
-10. Ghi log và trả kết quả.
+6. Server mở passive listener riêng cho transfer và gửi địa chỉ cùng port qua Control Connection.
+7. Client kết nối đến địa chỉ và port đó; Server chấp nhận Data Connection rồi gửi `260 Transfer Ready`.
+8. Client truyền nội dung file qua Data Connection.
+9. Server ghi dữ liệu theo từng buffer, không nạp toàn bộ file vào RAM.
+10. Sau khi nhận đủ dữ liệu, tạo metadata file trong database.
+11. Ghi log và trả kết quả trên Control Connection.
 
 **Trả về:**
 
 - `260 Transfer Ready`: Sẵn sàng nhận file.
+- `264 Passive Data Connection Ready` kèm body sáu giá trị IP/port phân cách bằng `|`: Endpoint Data Connection riêng cho lệnh upload này.
 - `261 Transfer Started`: Bắt đầu upload.
 - `252 File Upload Successful`: Upload thành công.
 - `551 Group Not Found`: Không tìm thấy nhóm.
@@ -918,14 +1017,15 @@ DOWNLOAD <entry_id>
 2. Kiểm tra file tồn tại và thuộc nhóm hiện tại.
 3. Kiểm tra người dùng có quyền truy cập nhóm chứa file không.
 4. Xác định kích thước file.
-5. Chuẩn bị kết nối truyền dữ liệu.
-6. Thông báo Server đã sẵn sàng gửi file.
-7. Server truyền nội dung file qua kết nối client hiện tại.
-8. Sau khi truyền hoàn tất, ghi log.
+5. Server mở passive listener riêng cho transfer và gửi địa chỉ cùng port qua Control Connection.
+6. Client kết nối đến địa chỉ và port đó; Server chấp nhận Data Connection rồi gửi `260 Transfer Ready`.
+7. Server truyền nội dung file qua Data Connection.
+8. Sau khi truyền hoàn tất, gửi kết quả qua Control Connection và ghi log.
 
 **Trả về:**
 
 - `260 Transfer Ready`: Sẵn sàng gửi file.
+- `264 Passive Data Connection Ready` kèm body sáu giá trị IP/port phân cách bằng `|`: Endpoint Data Connection riêng cho lệnh download này.
 - `261 Transfer Started`: Bắt đầu download.
 - `253 File Download Successful`: Download thành công.
 - `525 File Not Found`: Không tìm thấy file.
@@ -1107,21 +1207,17 @@ Tất cả thao tác truy cập tài nguyên đều phải được kiểm tra t
 
 ### 8.2. Data Connection
 
-Sử dụng Passive Mode để thiết lập Data Connection.
-
-**Request:**
-
-```text
-PASV
-```
+Mỗi `UPLOAD` hoặc `DOWNLOAD` thiết lập Data Connection riêng. Sau khi nhận transfer command, Server mở listener tạm thời và gửi endpoint qua Control Connection.
 
 **Response:**
 
 ```text
-227 Entering Passive Mode (h1,h2,h3,h4,p1,p2)
+264 Passive Data Connection Ready\r\n
+h1|h2|h3|h4|p1|p2\r\n
+\r\n
 ```
 
-Client kết nối đến địa chỉ IP và port do Server cung cấp.
+Client kết nối đến địa chỉ IP và port do Server cung cấp trước khi bắt đầu truyền file.
 
 Port được xác định bằng:
 
@@ -1129,11 +1225,10 @@ Port được xác định bằng:
 port = p1 * 256 + p2
 ```
 
-Data Connection được sử dụng cho:
+Data Connection chỉ được sử dụng cho nội dung file của lệnh transfer đó. Commands và status responses tiếp tục qua Control Connection.
 
 - Truyền nội dung file upload.
 - Truyền nội dung file download.
-- Truyền danh sách file và thư mục.
 
 ### 8.3. Truyền file có kích thước lớn
 
@@ -1148,16 +1243,27 @@ Data Connection được sử dụng cho:
 **Ví dụ:**
 
 ```text
-Client -> Server:
+Client -> Server (Control Connection):
 UPLOAD 4 0 report.pdf 104857600
 
-Server -> Client:
+Server -> Client (Control Connection):
+264 Passive Data Connection Ready
+127|0|0|1|195|80
+
+
+Client -> Server (Data Connection):
+[Client connects to port 50000]
+
+Server -> Client (Control Connection):
 260 Transfer Ready
 
-Client -> Server:
-[Binary Data - 104857600 bytes on the client connection]
+Client -> Server (Control Connection):
+261 Transfer Started 104857600
 
-Server -> Client:
+Client -> Server (Data Connection):
+[Binary Data - 104857600 bytes]
+
+Server -> Client (Control Connection):
 252 File Upload Successful
 ```
 
@@ -1206,3 +1312,4 @@ Log được ghi phía Server; Client không được tự gửi log thay cho Se
 10. Khi Client ngắt kết nối bất thường, Server phải giải phóng Session và các tài nguyên liên quan.
 11. Các command thao tác thư mục sử dụng ID entry; không nhận `path` từ Client để định danh thư mục.
 12. Các thao tác copy/move thư mục phải cập nhật đầy đủ cây entry và metadata liên quan.
+

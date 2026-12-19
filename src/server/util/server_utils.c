@@ -6,8 +6,70 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <errno.h>
+#include <sodium.h>
+#include <netinet/in.h>
 #include "../../common/constants.h"
 #include "server_utils.h"
+
+int hash_password(const char *raw_password, char *hash) {
+    if (raw_password == NULL || hash == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    if (sodium_init() < 0) {
+        return -1;
+    }
+
+    return crypto_pwhash_str(
+        hash,
+        raw_password,
+        strlen(raw_password),
+        crypto_pwhash_OPSLIMIT_INTERACTIVE,
+        crypto_pwhash_MEMLIMIT_INTERACTIVE
+    );
+}
+
+int start_passive_listener(int client_fd) {
+    (void)client_fd;
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+
+    int data_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (data_fd < 0) {
+        return -1;
+    }
+
+    int reuse_address = 1;
+    if (setsockopt(data_fd, SOL_SOCKET, SO_REUSEADDR, &reuse_address, sizeof(reuse_address)) < 0) {
+        close(data_fd);
+        return -1;
+    }
+
+    addr.sin_port = 0;
+    if (bind(data_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(data_fd);
+        return -1;
+    }
+
+    if (listen(data_fd, 1) < 0) {
+        close(data_fd);
+        return -1;
+    }
+
+    return data_fd;
+}
+
+int accept_passive_connection(int listener_fd) {
+    int data_fd;
+    do {
+        data_fd = accept(listener_fd, NULL, NULL);
+    } while (data_fd < 0 && errno == EINTR);
+
+    close(listener_fd);
+    return data_fd;
+}
 
 int start_server(int port) {
 
@@ -122,6 +184,21 @@ Session* get_session(Session **head, int client_fd, pthread_mutex_t *session_mut
 }
 
 
+int count_sessions(Session** head, pthread_mutex_t* session_mutex) {
+    int count = 0;
+    pthread_mutex_lock(session_mutex);
+
+    Session *current = *head;
+
+    while (current != NULL) {
+        count++;
+    }
+
+    pthread_mutex_unlock(session_mutex);
+
+    return count;
+}
+
 int send_all(int socket_fd, const void *data, size_t length) {
     const char *ptr = (const char *)data;
     size_t total_sent = 0;
@@ -139,28 +216,6 @@ int send_all(int socket_fd, const void *data, size_t length) {
         }
 
         total_sent += sent;
-    }
-
-    return 0;
-}
-
-int recv_all(int socket_fd, void *buffer, size_t length) {
-    char *ptr = (char *)buffer;
-    size_t total_received = 0;
-
-    while (total_received < length) {
-        ssize_t received = recv(socket_fd, ptr + total_received, length - total_received, 0);
-
-        if (received < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-
-        if (received == 0) {
-            return -1;
-        }
-
-        total_received += received;
     }
 
     return 0;
@@ -216,8 +271,7 @@ int recv_until_terminator(
     return -1;
 }
 
-/* Transfer exactly `size` bytes; the caller is responsible for framing the
- * size before invoking these helpers. */
+// Send file from filepath
 int send_file(int socket_fd, const char *filepath, size_t size) {
     if (filepath == NULL) {
         errno = EINVAL;
@@ -257,6 +311,7 @@ int send_file(int socket_fd, const char *filepath, size_t size) {
     return result;
 }
 
+// Receive file, write into the file at filepath
 int recv_file(int socket_fd, const char *filepath, size_t size) {
     if (filepath == NULL) {
         errno = EINVAL;
@@ -274,10 +329,20 @@ int recv_file(int socket_fd, const char *filepath, size_t size) {
 
     while (remaining > 0) {
         size_t chunk_size = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
-        if (recv_all(socket_fd, buffer, chunk_size) < 0) {
-            result = -1;
-            break;
+        size_t received_total = 0;
+        while (received_total < chunk_size) {
+            ssize_t received = recv(socket_fd, buffer + received_total,
+                                    chunk_size - received_total, 0);
+            if (received < 0 && errno == EINTR) {
+                continue;
+            }
+            if (received <= 0) {
+                result = -1;
+                break;
+            }
+            received_total += (size_t)received;
         }
+        if (result < 0) break;
 
         if (fwrite(buffer, 1, chunk_size, file) != chunk_size) {
             result = -1;

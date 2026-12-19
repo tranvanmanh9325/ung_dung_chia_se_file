@@ -227,17 +227,18 @@ int main(void) {
                     continue;
                 }
 
-                snprintf(command, sizeof(command),
-                         "DOWNLOAD %ld\r\n", entry_id);
+                snprintf(command, sizeof(command), "DOWNLOAD %ld\r\n", entry_id);
 
                 if (send_all(socket_fd, command,
                              strlen(command)) < 0) {
                     goto cleanup;
                 }
 
+                int data_fd = open_passive_connection(socket_fd);
+                if (data_fd < 0) { printf("Could not open passive data connection.\n"); continue; }
+
                 // Receive 260.
-                if (recv_until_terminator(socket_fd, response,
-                        sizeof(response), "\r\n\r\n") < 0) {
+                if (recv_until_terminator(socket_fd, response, sizeof(response), "\r\n\r\n") < 0) {
                     goto cleanup;
                 }
 
@@ -262,22 +263,13 @@ int main(void) {
                 }
 
                 // Receive exactly filesize bytes and save locally.
-                if (recv_file(socket_fd, filepath, filesize) < 0) {
+                if (recv_file(data_fd, filepath, filesize) < 0) {
+                    close(data_fd);
                     printf("Download failed.\n");
                     goto cleanup;
                 }
 
-                // Consume trailing CRLF after file bytes.
-                char terminator[2];
-
-                if (recv_all(socket_fd, terminator, 2) < 0) {
-                    goto cleanup;
-                }
-
-                if (memcmp(terminator, "\r\n", 2) != 0) {
-                    printf("Invalid file terminator.\n");
-                    goto cleanup;
-                }
+                close(data_fd);
 
                 // Receive final 253.
                 if (recv_until_terminator(socket_fd, response,
@@ -374,6 +366,9 @@ int main(void) {
                     goto cleanup;
                 }
 
+                int data_fd = open_passive_connection(socket_fd);
+                if (data_fd < 0) { printf("Could not open passive data connection.\n"); continue; }
+
                 // Receive 260.
                 if (recv_until_terminator(socket_fd, response,
                         sizeof(response), "\r\n\r\n") < 0) {
@@ -399,10 +394,12 @@ int main(void) {
                 }
 
                 // Send exactly filesize bytes.
-                if (send_file(socket_fd, filepath, filesize) < 0) {
+                if (send_file(data_fd, filepath, filesize) < 0) {
+                    close(data_fd);
                     printf("Upload failed.\n");
                     goto cleanup;
                 }
+                close(data_fd);
 
                 // Receive final 252.
                 if (recv_until_terminator(socket_fd, response,
