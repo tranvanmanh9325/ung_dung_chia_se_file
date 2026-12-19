@@ -3,6 +3,7 @@
 #include "../util/server_utils.h"
 #include "../../common/constants.h"
 #include "group_handlers.h"
+#include "fs_commands.h"
 #include "../db/database.h"
 #include "../main.h"
 #include <stdio.h>
@@ -38,16 +39,22 @@ void* handle_client(void* arg) {
             continue;
         }
 
-        // Login stub
+        // Auth stub
         if (strcmp(command, "LOGIN") == 0) {
-            long user_id;
-            sscanf(buf, "%31s %ld", command, &user_id);
-            Session* s = get_session(&head, client_fd, &session_mutex);
-            s->logged_in = 1;
-            s->user_id = user_id;
-            send_all(client_fd, "211 Login Successful\r\n\r\n", strlen("211 Login Successful\r\n\r\n"));
-            printf("[SERVER] User with id %ld logged in.\n", user_id);
-            continue;
+            
+        } else if (strcmp(command, "REGISTER") == 0) {
+
+        } else if (strcmp(command, "LOGOUT") == 0) {
+
+        }
+
+        // User stub
+        if (strcmp(command, "WHOAMI") == 0)  {
+
+        } else if (strcmp(command, "CHANGE_USERNAME") == 0) {
+
+        } else if (strcmp(command, "CHANGE_PASSWORD") == 0) {
+            
         }
 
         // Group-related commands
@@ -173,6 +180,11 @@ void* handle_client(void* arg) {
                 continue;
             }
             handle_list_invites(client_fd, &head, conn, &session_mutex);
+            continue;
+        }
+
+        // Directory, member, file, and directory-tree operations
+        if (try_dispatch_fs_cmd(client_fd, &head, conn, &session_mutex, command, buf)) {
             continue;
         }
 

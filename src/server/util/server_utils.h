@@ -38,7 +38,4 @@ int accept_passive_connection(int data_listener_fd);
 int send_file(int socket_fd, const char* filepath, size_t size);
 int recv_file(int socket_fd, const char* filepath, size_t size);
 
-// Log writing
-void write_log();
-
 #endif
