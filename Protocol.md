@@ -909,7 +909,7 @@ UPLOAD <group_id> <parent_id> <filename> <file_size>
 **Trả về:**
 
 - `260 Transfer Ready`: Sẵn sàng nhận file.
-- `264 Passive Data Connection Ready` kèm body sáu giá trị IP/port phân cách bằng `|`: Endpoint Data Connection riêng cho lệnh upload này.
+- `264 Passive Data Connection Ready` kèm body là port TCP thập phân: Endpoint Data Connection riêng cho lệnh upload này. Client dùng IP của Control Connection.
 - `261 Transfer Started <size>`: Bắt đầu upload đúng số byte đã thông báo.
 - `252 File Upload Successful`: Upload thành công.
 - `551 Group Not Found`: Không tìm thấy nhóm.
@@ -947,7 +947,7 @@ DOWNLOAD <entry_id>
 **Trả về:**
 
 - `260 Transfer Ready`: Sẵn sàng gửi file.
-- `264 Passive Data Connection Ready` kèm body sáu giá trị IP/port phân cách bằng `|`: Endpoint Data Connection riêng cho lệnh download này.
+- `264 Passive Data Connection Ready` kèm body là port TCP thập phân: Endpoint Data Connection riêng cho lệnh download này. Client dùng IP của Control Connection.
 - `261 Transfer Started <size>`: Bắt đầu download đúng số byte đã thông báo trên Data Connection.
 - `253 File Download Successful`: Download thành công.
 - `525 File Not Found`: Không tìm thấy file.
@@ -1130,23 +1130,19 @@ Tất cả thao tác truy cập tài nguyên đều phải được kiểm tra t
 
 ### 8.2. Data Connection
 
-Mỗi `UPLOAD` hoặc `DOWNLOAD` thiết lập Data Connection riêng. Sau khi nhận transfer command, Server mở listener tạm thời và gửi endpoint qua Control Connection.
+Mỗi `UPLOAD` hoặc `DOWNLOAD` thiết lập Data Connection riêng. Sau khi nhận transfer command, Server mở listener tạm thời trong dải TCP port `50000`–`50199` và gửi endpoint qua Control Connection. Firewall giữa Client và Server phải cho phép kết nối vào dải port này, ngoài port của Control Connection.
+
+Client lấy IP server từ Control Connection hiện có; Server chỉ gửi port của Data Connection.
 
 **Response:**
 
 ```text
 264 Passive Data Connection Ready\r\n
-h1|h2|h3|h4|p1|p2\r\n
+50000\r\n
 \r\n
 ```
 
-Client kết nối đến địa chỉ IP và port do Server cung cấp trước khi bắt đầu truyền file.
-
-Port được xác định bằng:
-
-```text
-port = p1 * 256 + p2
-```
+Client kết nối đến IP đang dùng cho Control Connection cùng với port do Server cung cấp trước khi bắt đầu truyền file.
 
 Data Connection chỉ mang đúng số byte của file, không có CRLF ở cuối. Server đóng Data Connection trước khi gửi kết quả qua Control Connection.
 
@@ -1168,7 +1164,7 @@ UPLOAD 4 0 report.pdf 104857600
 
 Server -> Client (Control Connection):
 264 Passive Data Connection Ready
-127|0|0|1|195|80
+50000
 
 
 Client -> Server (Data Connection):

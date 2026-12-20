@@ -33,8 +33,6 @@ int open_passive_connection(int control_fd, int *response_code)
 {
     char response[128];
     char body[64];
-    unsigned int ip1, ip2, ip3, ip4;
-    unsigned int port1, port2;
 
     if (response_code != NULL) {
         *response_code = -1;
@@ -52,24 +50,23 @@ int open_passive_connection(int control_fd, int *response_code)
         return -1;
     }
 
-    if (sscanf(response,
-               "264 Passive Data Connection Ready\r\n%u|%u|%u|%u|%u|%u",
-               &ip1, &ip2, &ip3, &ip4, &port1, &port2) != 6 ||
-        ip1 > 255 || ip2 > 255 || ip3 > 255 || ip4 > 255 ||
-        port1 > 255 || port2 > 255) {
+    char *end = NULL;
+    errno = 0;
+    unsigned long port = strtoul(body, &end, 10);
+    if (errno != 0 || end == body || *end != '\0' || port == 0 || port > 65535) {
         errno = EPROTO;
         return -1;
     }
 
     struct sockaddr_in data_address = {0};
-    data_address.sin_family = AF_INET;
-    data_address.sin_port = htons((unsigned short)(port1 * 256 + port2));
-
-    char ip_address[16];
-    snprintf(ip_address, sizeof(ip_address), "%u.%u.%u.%u",
-             ip1, ip2, ip3, ip4);
-    if (inet_pton(AF_INET, ip_address, &data_address.sin_addr) != 1)
+    socklen_t address_length = sizeof(data_address);
+    if (getpeername(control_fd, (struct sockaddr *)&data_address, &address_length) < 0)
         return -1;
+    if (data_address.sin_family != AF_INET) {
+        errno = EAFNOSUPPORT;
+        return -1;
+    }
+    data_address.sin_port = htons((unsigned short)port);
 
     int data_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (data_fd < 0) return -1;
@@ -78,6 +75,7 @@ int open_passive_connection(int control_fd, int *response_code)
         close(data_fd);
         return -1;
     }
+
     return data_fd;
 }
 

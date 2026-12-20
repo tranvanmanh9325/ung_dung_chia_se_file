@@ -8,6 +8,8 @@
 #define MAX_PATH_LENGTH 1024
 
 #define MAX_CONNECTIONS 128
+#define PASSIVE_PORT_MIN 50000
+#define PASSIVE_PORT_MAX 50199
 #define BUFFER_SIZE 4096
 #define LOG_FILE_PATH "./logs/server.log"
 #define FILE_STORAGE_ROOT "./root"
