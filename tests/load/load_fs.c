@@ -1,13 +1,16 @@
 #include "../fs_db.h"
 #include "../fs_test_dir.h"
 #include "../fs_tcp.h"
+#include "../../src/server/db/repository/group_repo.h"
 #include "../../src/server/util/fs_utils.h"
 #include <sys/stat.h>
 #include <time.h>
 
 typedef struct {
     unsigned short port;
-    int client, done, errors;
+    long group;
+    char user[32], root[48];
+    int done, errors;
     double elapsed;
     pthread_barrier_t *start;
 } Worker;
@@ -61,20 +64,20 @@ static bool run_loop(int fd, Worker *w, int iteration)
     char cmd[128], reply[512];
     long dir, file;
     double t = seconds();
-    snprintf(cmd, sizeof(cmd), "MKDIR 1 0 load_%d_%d", w->client, iteration);
+    snprintf(cmd, sizeof(cmd), "MKDIR %ld 0 load_%d", w->group, iteration);
     if (request(fd, cmd, "240", reply, sizeof(reply)) || sscanf(reply, "240 Directory Created %ld", &dir) != 1)
         return false;
     ++w->done;
     w->elapsed += seconds() - t;
 
     t = seconds();
-    snprintf(cmd, sizeof(cmd), "UPLOAD 1 %ld note 3", dir);
+    snprintf(cmd, sizeof(cmd), "UPLOAD %ld %ld note 3", w->group, dir);
     if (!transfer(fd, cmd, true)) return false;
     ++w->done;
     w->elapsed += seconds() - t;
 
     t = seconds();
-    snprintf(cmd, sizeof(cmd), "LIST 1 %ld", dir);
+    snprintf(cmd, sizeof(cmd), "LIST %ld %ld", w->group, dir);
     if (request(fd, cmd, "249", reply, sizeof(reply)) ||
         sscanf(reply, "249 Directory Listed\r\n%ld", &file) != 1 ||
         !strstr(reply, "|note|FILE|3|")) return false;
@@ -105,8 +108,11 @@ static void *worker(void *arg)
 {
     Worker *w = arg;
     int fd = connect_test_server(w->port);
-    char reply[512];
-    bool ready = fd >= 0 && request(fd, "LOGIN 1", "211", reply, sizeof(reply)) == 0;
+    bool ready = false;
+    if (fd >= 0) {
+        tcp_login(fd, w->user);
+        ready = response_is(fd, "211 Login Successful");
+    }
     pthread_barrier_wait(w->start);
     if (ready) {
         for (int i = 0; i < 5; ++i) {
@@ -120,6 +126,23 @@ static void *worker(void *arg)
     return NULL;
 }
 
+static void seed_load_user(PGconn *conn, Worker *w, const char *hash, int i)
+{
+    snprintf(w->user, sizeof(w->user), "load_%d", i);
+    const char *params[] = {w->user, hash};
+    PGresult *res;
+    assert(db_execute(conn, "INSERT INTO users(name,password) VALUES ($1,$2) RETURNING id",
+                      2, params, &res) == DB_EXECUTE_SUCCESS);
+    assert(PQntuples(res) == 1);
+    long user = atol(PQgetvalue(res, 0, 0));
+    PQclear(res);
+    // RENAME và DELETE kiểm tra owner_id của nhóm.
+    w->group = create_group(conn, w->user, user);
+    assert(w->group > 0);
+    snprintf(w->root, sizeof(w->root), "root/%ld", w->group);
+    assert(mkdir(w->root, 0700) == 0);
+}
+
 int main(int argc, char **argv)
 {
     long n = argc == 2 ? strtol(argv[1], NULL, 10) : 50;
@@ -128,15 +151,19 @@ int main(int argc, char **argv)
     if (!conn) return 0;
     char tmp[PATH_MAX];
     fs_test_mkdir(tmp, "load");
-    assert(mkdir("root", 0700) == 0 && mkdir("root/1", 0700) == 0);
-    unsigned short port = start_test_server();
+    assert(mkdir("root", 0700) == 0);
     Worker *jobs = calloc((size_t)n, sizeof(*jobs));
     pthread_t *threads = calloc((size_t)n, sizeof(*threads));
     assert(jobs && threads);
+    char hash[crypto_pwhash_STRBYTES];
+    test_password_hash(hash);
+    for (int i = 0; i < n; ++i) seed_load_user(conn, &jobs[i], hash, i);
+    unsigned short port = start_test_server();
     pthread_barrier_t start;
     assert(pthread_barrier_init(&start, NULL, (unsigned)n + 1) == 0);
     for (int i = 0; i < n; ++i) {
-        jobs[i] = (Worker){ .port = port, .client = i, .start = &start };
+        jobs[i].port = port;
+        jobs[i].start = &start;
         assert(pthread_create(&threads[i], NULL, worker, &jobs[i]) == 0);
     }
     double begin = seconds();
@@ -153,11 +180,12 @@ int main(int argc, char **argv)
     printf("clients=%ld ops=%d errors=%d elapsed=%.3fs ops/s=%.1f mean=%.2fms\n",
            n, done, errors, duration, done / duration, done ? latency * 1000 / done : 0);
     assert(pthread_barrier_destroy(&start) == 0);
-    free(jobs);
     free(threads);
     stop_test_server();
     db_disconnect(conn);
-    assert(fs_remove_tree("root/1") == 0 && rmdir("root") == 0);
+    for (int i = 0; i < n; ++i) assert(fs_remove_tree(jobs[i].root) == 0);
+    free(jobs);
+    assert(rmdir("root") == 0);
     assert(unlink("server-test.log") == 0);
     fs_test_rmdir(tmp);
     return errors || done != n * 5 * 6;

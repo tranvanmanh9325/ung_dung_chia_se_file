@@ -23,16 +23,6 @@ TEST_BIN := $(addprefix $(OUT)/,$(notdir $(TEST_SRC:.c=)))
 LIB_SRC := $(filter-out ../src/server/main.c ../src/server/handlers/client_handler.c ../src/server/handlers/file_handlers.c,$(SRC))
 HEADERS := $(shell find ../src -name '*.h')
 HEADERS += $(wildcard *.h)
-HANDLER := ../src/server/handlers/client_handler.c
-ifneq ($(wildcard ../src/server/handlers/fs_dispatch.c),)
-SRC := $(filter-out $(HANDLER),$(SRC)) $(BUILD)/client_handler_fs.c
-$(BUILD)/client_handler_fs.c: $(HANDLER) Makefile
-	mkdir -p $(BUILD)
-	sed 's|^#include "../../common/constants\.h"s|#include "../../common/constants.h"|' $< > $@
-	if ! grep -q 'if (try_dispatch_fs_cmd(' $@; then \
-		sed -i -e '1i\#include "fs_commands.h"' \
-		    -e '/\/\/ File transfer commands/i\        if (try_dispatch_fs_cmd(client_fd, \&head, conn, \&session_mutex, command, buf)) continue;' $@; fi
-endif
 .DEFAULT_GOAL := server
 
 .PHONY: server client test smoke coverage load clean
@@ -49,8 +39,8 @@ $(OUT)/client: $(CLIENT_SRC) $(HEADERS) Makefile | $(OUT)
 $(OUT)/test_fs_client_cmd: integration/test_fs_client_cmd.c $(filter-out ../src/client/main.c,$(CLIENT_SRC)) $(HEADERS) | $(OUT)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
-$(OUT)/server: $(SRC) fs_session_count.c $(COV_SERVER) $(HEADERS) Makefile | $(OUT)
-	$(CC) $(CFLAGS) -I../src/server/handlers $(filter %.c,$^) -Wl,--wrap=count_sessions $(COV_LDFLAGS) $(LDLIBS) -o $@
+$(OUT)/server: $(SRC) $(COV_SERVER) $(HEADERS) Makefile | $(OUT)
+	$(CC) $(CFLAGS) $(filter %.c,$^) $(COV_LDFLAGS) $(LDLIBS) -o $@
 
 $(OUT):
 	mkdir -p $@
@@ -86,4 +76,4 @@ coverage:
 	gcovr -j 4 --root .. --gcov-object-directory "$(CURDIR)" --filter '$(abspath ../src)/.*(fs_utils|entry_tree_repo|member_handlers|dir_handlers|file_ops_handlers|dir_ops_handlers|fs_commands|fs_dispatch|file_handlers)\.c' --txt - --json $(BUILD)/fs-coverage.json ../build/cov
 
 clean:
-	rm -rf $(BUILD)/normal $(BUILD)/san $(BUILD)/cov $(BUILD)/server $(BUILD)/client $(BUILD)/client_handler_fs.c
+	rm -rf $(BUILD)/normal $(BUILD)/san $(BUILD)/cov $(BUILD)/server $(BUILD)/client

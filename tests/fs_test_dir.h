@@ -1,6 +1,7 @@
 #ifndef FS_TEST_DIR_H
 #define FS_TEST_DIR_H
 #include <assert.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,8 @@ static inline void fs_test_mkdir(char path[PATH_MAX], const char *name)
 
 static inline void fs_test_rmdir(const char *path)
 {
+    assert(unlink("logs/server.log") == 0 || errno == ENOENT);
+    assert(rmdir("logs") == 0 || errno == ENOENT);
     assert(chdir("/") == 0 && rmdir(path) == 0);
 }
 #endif
