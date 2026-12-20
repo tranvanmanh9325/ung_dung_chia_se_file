@@ -115,7 +115,6 @@ Các ID trong command được biểu diễn bằng số nguyên dương tương
 | `223` | `Request Processed` | Xử lý yêu cầu tham gia thành công. |
 | `224` | `Invite Processed` | Xử lý lời mời thành công. |
 | `225` | `Group Listed` | Liệt kê danh sách nhóm thành công. |
-| `226` | `Group Information Retrieved` | Lấy thông tin nhóm thành công. |
 | `227` | `Group Left` | Rời nhóm thành công. |
 | `228` | `Member Removed` | Xóa thành viên khỏi nhóm thành công. |
 | `229` | `Search Success` | Tìm kiếm nhóm thành công. |
@@ -343,7 +342,7 @@ new_username\r\n
 **Request:**
 
 ```text
-CHANGE_PASSWORD <new_password>
+CHANGE_PASSWORD <old_password> <new_password>
 ```
 
 **Quy trình xử lý:**
@@ -423,28 +422,6 @@ SEARCH_GROUP <keyword>
 - `515 User Not Authenticated`: Session chưa đăng nhập.
 - `500 Server Error`: Lỗi Server.
 
-### 3.6. Lấy thông tin nhóm
-
-**Request:**
-
-```text
-GROUP_INFO <group_id>
-```
-
-**Quy trình xử lý:**
-
-1. Kiểm tra người dùng đã đăng nhập chưa.
-2. Kiểm tra nhóm có tồn tại không.
-3. Kiểm tra người dùng có phải thành viên của nhóm không.
-4. Truy vấn và trả về thông tin nhóm.
-
-**Trả về:**
-
-- `226 Group Information Retrieved`: Lấy thông tin thành công.
-- `551 Group Not Found`: Không tìm thấy nhóm.
-- `515 Group Access Denied`: Không có quyền truy cập.
-- `500 Server Error`: Lỗi Server.
-
 ### 3.7. Liệt kê thành viên trong nhóm
 
 **Request:**
@@ -505,7 +482,7 @@ REQUEST_LIST <group_id>
 1. Kiểm tra người dùng đã đăng nhập chưa.
 2. Kiểm tra nhóm có tồn tại không.
 3. Kiểm tra người dùng có phải trưởng nhóm không.
-4. Truy vấn các yêu cầu có trạng thái `PENDING`.
+4. Truy vấn các yêu cầu có trạng thái `PENDING` gửi đến nhóm.
 5. Trả về danh sách yêu cầu.
 
 **Trả về:**
@@ -677,60 +654,7 @@ GROUP_REMOVE <group_id> <user_id>
 
 ## 4. Quản lý thư mục
 
-### 4.1. Lấy thư mục hiện tại
-
-**Request:**
-
-```text
-PWD
-```
-
-**Quy trình xử lý:**
-
-1. Kiểm tra người dùng đã đăng nhập và đã chọn nhóm chưa.
-2. Lấy đường dẫn thư mục hiện tại từ Session.
-3. Trả về đường dẫn để Client hiển thị. Đường dẫn này chỉ có mục đích hiển thị, không dùng để định danh thư mục trong các command khác.
-
-**Trả về:**
-
-- `251 Current Directory Retrieved`: Lấy thư mục hiện tại thành công.
-- `500 Server Error`: Lỗi Server.
-
-### 4.2. Thay đổi thư mục hiện tại
-
-**Request:**
-
-```text
-CWD <directory_id>
-```
-
-Để chuyển về thư mục gốc của nhóm:
-
-```text
-CWD 0
-```
-
-**Quy trình xử lý:**
-
-1. Kiểm tra người dùng đã đăng nhập và đã chọn nhóm hay chưa.
-2. Nếu `directory_id = 0`, chuyển về thư mục gốc của nhóm hiện tại:
-- Đặt `current_entry_id = 0`.
-- Lấy đường dẫn thư mục gốc từ groups.dir_path và cập nhật current_dir.
-3. Nếu `directory_id != 0`, truy vấn bảng entries để kiểm tra:
-- Entry tồn tại.
-- Entry thuộc nhóm hiện tại (group_id).
-- Entry có `type = 'DIRECTORY'`.
-4. Nếu entry hợp lệ, kiểm tra quyền truy cập của người dùng đối với thư mục đó.
-Nếu tất cả điều kiện đều thỏa mãn, cập nhật `current_entry_id` và `current_dir` trong Session theo thư mục đích.
-
-**Trả về:**
-
-- `250 Directory Changed`: Thay đổi thư mục thành công.
-- `526 Directory Not Found`: Không tìm thấy thư mục.
-- `534 Directory Access Denied`: Không có quyền truy cập.
-- `500 Server Error`: Lỗi Server.
-
-### 4.3. Liệt kê nội dung thư mục
+### 4.1. Liệt kê nội dung thư mục
 
 **Request:**
 
@@ -767,7 +691,7 @@ Mỗi entry trong danh sách nên có các trường:
 - `551 Group Not Found`: Không tìm thấy nhóm.
 - `500 Server Error`: Lỗi Server.
 
-### 4.4. Tạo thư mục con
+### 4.2. Tạo thư mục con
 
 **Request:**
 
@@ -801,7 +725,7 @@ MKDIR <group_id> 0 <directory_name>
 - `551 Group Not Found`: Không tìm thấy nhóm.
 - `500 Server Error`: Lỗi Server.
 
-### 4.5. Đổi tên thư mục
+### 4.3. Đổi tên thư mục
 
 **Request:**
 
@@ -829,7 +753,7 @@ RENAME_DIR <directory_id> <new_name>
 - `528 Directory Already Exists`: Tên mới đã tồn tại.
 - `500 Server Error`: Lỗi Server.
 
-### 4.6. Xóa thư mục
+### 4.4. Xóa thư mục
 
 **Request:**
 
@@ -854,7 +778,7 @@ RMDIR <directory_id>
 - `535 Not Group Owner`: Không phải trưởng nhóm.
 - `500 Server Error`: Lỗi Server.
 
-### 4.7. Sao chép thư mục
+### 4.5. Sao chép thư mục
 
 **Request:**
 
@@ -901,7 +825,7 @@ Sao chép thư mục ID `15` vào thư mục ID `20`.
 - `532 Invalid Destination`: Thư mục đích không hợp lệ, ví dụ nằm bên trong thư mục nguồn.
 - `500 Server Error`: Lỗi Server.
 
-### 4.8. Di chuyển thư mục
+### 4.6. Di chuyển thư mục
 
 **Request:**
 
@@ -943,7 +867,7 @@ Di chuyển thư mục ID `15` vào thư mục ID `20`.
 - `532 Invalid Destination`: Thư mục đích không hợp lệ, ví dụ nằm bên trong thư mục nguồn.
 - `500 Server Error`: Lỗi Server.
 
-### 4.9. Quy ước ID và đường dẫn thư mục
+### 4.7. Quy ước ID và đường dẫn thư mục
 
 - Client sử dụng `entry_id` để xác định file hoặc thư mục trong các command.
 - `parent_id` trong database biểu diễn quan hệ cha-con.

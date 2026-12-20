@@ -12,5 +12,10 @@ coverage/
 .DS_Store
 logs/
 .vscode/
-.json
+*.json
 root/
+download/
+*.pdf
+*.jpg
+*.png
+*.txt
