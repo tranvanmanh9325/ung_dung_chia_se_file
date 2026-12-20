@@ -1,5 +1,7 @@
 #include "client_handler.h"
+#include "auth_handlers.h"
 #include "file_handlers.h"
+#include "../util/logger.h"
 #include "../util/server_utils.h"
 #include "../../common/constants.h"
 #include "group_handlers.h"
@@ -10,6 +12,44 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+/* Gửi chuỗi phản hồi gọn hơn thay vì lặp lại strlen(). */
+static void send_text(int client_fd, const char* msg) {
+    send_all(client_fd, msg, strlen(msg));
+}
+
+/* Đăng xuất: tìm session của client_fd rồi xóa trạng thái đăng nhập. */
+static void handle_logout_local(int client_fd) {
+    long uid = -1;
+    int logged_out = 0;
+
+    /* Bước 1: Khóa mutex, tìm session và reset các trường về mặc định. */
+    pthread_mutex_lock(&session_mutex);
+    for (Session* s = head; s != NULL; s = s->next) {
+        if (s->client_fd == client_fd) {
+            if (s->logged_in) {
+                uid = s->user_id;
+                s->logged_in = 0;
+                s->user_id = -1;
+                s->current_group_id = -1;
+                s->current_entry_id = 0;
+                s->current_dir[0] = '\0';
+                logged_out = 1;
+            }
+            break;
+        }
+    }
+    pthread_mutex_unlock(&session_mutex);
+
+    /* Bước 2: Gửi phản hồi và ghi log. */
+    if (!logged_out) {
+        send_text(client_fd, "452 Session Invalid\r\n\r\n");
+        log_activity(-1, "client", "LOGOUT", 0, 0, "FAIL", "not logged in");
+        return;
+    }
+    send_text(client_fd, "212 Logout Successful\r\n\r\n");
+    log_activity(uid, "client", "LOGOUT", 0, uid, "OK", "logout");
+}
 
 void* handle_client(void* arg) {
     int client_fd = *(int*) arg;
@@ -41,20 +81,61 @@ void* handle_client(void* arg) {
 
         // Auth stub
         if (strcmp(command, "LOGIN") == 0) {
-            
+            /* Cú pháp: LOGIN <username> <password> */
+            char cmd[32], username[MAX_USERNAME_LENGTH + 1], password[MAX_PASSWORD_LENGTH + 1], extra;
+            int n = sscanf(buf, "%31s %64s %32s %c", cmd, username, password, &extra);
+            if (n == 1)      send_text(client_fd, "512 Username Missing\r\n\r\n");
+            else if (n == 2) send_text(client_fd, "513 Password Missing\r\n\r\n");
+            else if (n == 3) handle_login(client_fd, &head, username, password, conn, &session_mutex);
+            else             send_text(client_fd, "500 Server Error\r\n\r\n");
+            continue;
         } else if (strcmp(command, "REGISTER") == 0) {
-
+            /* Cú pháp: REGISTER <username> <password> */
+            char cmd[32], username[MAX_USERNAME_LENGTH + 1], password[MAX_PASSWORD_LENGTH + 1], extra;
+            int n = sscanf(buf, "%31s %64s %32s %c", cmd, username, password, &extra);
+            if (n == 1)      send_text(client_fd, "512 Username Missing\r\n\r\n");
+            else if (n == 2) send_text(client_fd, "513 Password Missing\r\n\r\n");
+            else if (n == 3) handle_register(client_fd, &head, username, password, conn, &session_mutex);
+            else             send_text(client_fd, "500 Server Error\r\n\r\n");
+            continue;
         } else if (strcmp(command, "LOGOUT") == 0) {
-
+            /* Cú pháp: LOGOUT (không có tham số) */
+            char cmd[32], extra;
+            if (sscanf(buf, "%31s %c", cmd, &extra) != 1) {
+                send_text(client_fd, "500 Server Error\r\n\r\n");
+            } else {
+                handle_logout_local(client_fd);
+            }
+            continue;
         }
 
         // User stub
-        if (strcmp(command, "WHOAMI") == 0)  {
-
+        if (strcmp(command, "WHOAMI") == 0) {
+            /* Cú pháp: WHOAMI (không có tham số) */
+            char cmd[32], extra;
+            if (sscanf(buf, "%31s %c", cmd, &extra) != 1) {
+                send_text(client_fd, "500 Server Error\r\n\r\n");
+            } else {
+                handle_whoami(client_fd, &head, conn, &session_mutex);
+            }
+            continue;
         } else if (strcmp(command, "CHANGE_USERNAME") == 0) {
-
+            /* Cú pháp: CHANGE_USERNAME <new_username> */
+            char cmd[32], new_username[MAX_USERNAME_LENGTH + 1], extra;
+            int n = sscanf(buf, "%31s %64s %c", cmd, new_username, &extra);
+            if (n == 1)      send_text(client_fd, "512 Username Missing\r\n\r\n");
+            else if (n == 2) handle_update_username(client_fd, &head, new_username, conn, &session_mutex);
+            else             send_text(client_fd, "500 Server Error\r\n\r\n");
+            continue;
         } else if (strcmp(command, "CHANGE_PASSWORD") == 0) {
-            
+            /* Cú pháp: CHANGE_PASSWORD <new_password> hoặc <old_password> <new_password> */
+            char cmd[32], arg1[MAX_PASSWORD_LENGTH + 1], arg2[MAX_PASSWORD_LENGTH + 1], extra;
+            int n = sscanf(buf, "%31s %32s %32s %c", cmd, arg1, arg2, &extra);
+            if (n == 1)      send_text(client_fd, "513 Password Missing\r\n\r\n");
+            else if (n == 2) handle_change_password(client_fd, &head, NULL, arg1, conn, &session_mutex);
+            else if (n == 3) handle_change_password(client_fd, &head, arg1, arg2, conn, &session_mutex);
+            else             send_text(client_fd, "500 Server Error\r\n\r\n");
+            continue;
         }
 
         // Group-related commands
