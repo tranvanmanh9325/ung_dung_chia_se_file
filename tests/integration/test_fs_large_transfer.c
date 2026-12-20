@@ -8,7 +8,6 @@
 #include <sys/statvfs.h>
 
 typedef struct {
-    unsigned short port;
     const char *name;
     size_t size;
     bool sparse;
@@ -29,9 +28,7 @@ static int transfer_ready(int fd, size_t size)
 static void *round_trip(void *arg)
 {
     Job *job = arg;
-    int fd = connect_test_server(job->port);
-    assert(fd >= 0);
-    tcp_login_as(fd, 1);
+    int fd = job->fd;
     char line[160];
     snprintf(line, sizeof(line), "UPLOAD 1 0 %s %zu", job->name, job->size);
     tcp_send(fd, line);
@@ -75,7 +72,6 @@ static void *round_trip(void *arg)
     tcp_expect(fd, "253 File Download Successful");
     assert(!crypto_hash_sha256_final(&upload, sent) && !crypto_hash_sha256_final(&download, got));
     assert(!memcmp(sent, got, sizeof(sent)));
-    job->fd = fd;
     printf("PASS: transfer %s %zu bytes SHA-256\n", job->name, job->size);
     return NULL;
 }
@@ -96,15 +92,23 @@ int main(void)
 {
     PGconn *conn = test_db();
     if (!conn) return 0;
-    assert(sodium_init() >= 0);
+    enable_fixture_login(conn);
+    sql(conn, "INSERT INTO users_groups VALUES (3,1,false)");
     char tmp[PATH_MAX];
     fs_test_mkdir(tmp, "transfer");
     assert(mkdir("root", 0700) == 0 && mkdir("root/1", 0700) == 0);
     unsigned short port = start_test_server();
-    Job empty = { .port = port, .name = "empty" };
+    Job empty = { .fd = connect_test_server(port), .name = "empty" };
+    Job first = { .fd = connect_test_server(port), .name = "first", .size = 1024UL * 1024 * 1024 };
+    Job second = { .fd = connect_test_server(port), .name = "second", .size = 64UL * 1024 * 1024 };
+    assert(empty.fd >= 0 && first.fd >= 0 && second.fd >= 0);
+    tcp_login_as(empty.fd, "owner");
+    tcp_login_as(first.fd, "member");
+    tcp_login_as(second.fd, "other");
+    long baseline = peak_kib();
+    assert(baseline > 0);
+
     round_trip(&empty);
-    Job first = { .port = port, .name = "first", .size = 1024UL * 1024 * 1024 };
-    Job second = { .port = port, .name = "second", .size = 64UL * 1024 * 1024 };
     bool quick = getenv("FS_FAST_TRANSFER") != NULL;
     if (quick) first.size = second.size = 1024 * 1024;
     pthread_t t1, t2;
@@ -113,30 +117,28 @@ int main(void)
     assert(pthread_join(t1, NULL) == 0 && pthread_join(t2, NULL) == 0);
     struct statvfs vfs;
     assert(statvfs(".", &vfs) == 0);
-    Job big = { .port = port, .name = "sparse", .size = 5UL * 1024 * 1024 * 1024, .sparse = true, .fd = -1 };
+    Job big = { .fd = empty.fd, .name = "sparse", .size = 5UL * 1024 * 1024 * 1024, .sparse = true };
     if (quick) puts("SKIP: ca 5 GiB trong lượt đo nhanh");
     else if (vfs.f_bavail > (big.size + 32 * 1024 * 1024) / vfs.f_frsize) round_trip(&big);
     else puts("SKIP: không đủ chỗ cho ca 5 GiB");
 
-    int fd = connect_test_server(port);
-    assert(fd >= 0);
-    tcp_login_as(fd, 1);
+    int fd = empty.fd;
     tcp_send(fd, "UPLOAD 1 0 too_big 9223372036854775807");
     tcp_expect(fd, "540 Insufficient Storage");
     tcp_send(fd, "UPLOAD 1 0 partial 100000");
     int data = transfer_ready(fd, 100000);
     assert(send_all(data, "abc", 3) == 0 && close(data) == 0);
     tcp_expect(fd, "402 Transfer Interrupted");
-    assert(close(fd) == 0 && access("root/1/partial", F_OK) == -1);
+    assert(access("root/1/partial", F_OK) == -1);
     PGresult *r = PQexec(conn, "SELECT id FROM entries WHERE name IN ('partial','too_big')");
     assert(PQresultStatus(r) == PGRES_TUPLES_OK && PQntuples(r) == 0);
     PQclear(r);
     long peak = peak_kib();
-    printf("VmHWM: %ld KiB\n", peak);
-    assert(peak > 0 && peak < 64 * 1024);
+    printf("VmHWM: %ld KiB after login, %ld KiB after transfer (+%ld KiB)\n",
+           baseline, peak, peak - baseline);
+    assert(peak >= baseline && peak - baseline < 64 * 1024);
     stop_test_server();
     assert(close(empty.fd) == 0 && close(first.fd) == 0 && close(second.fd) == 0);
-    if (big.fd >= 0) assert(close(big.fd) == 0);
     db_disconnect(conn);
     assert(fs_remove_tree("root/1") == 0 && rmdir("root") == 0);
     assert(unlink("server-test.log") == 0);

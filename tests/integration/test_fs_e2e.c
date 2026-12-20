@@ -126,10 +126,27 @@ static void case_collision(int fd)
     puts("PASS: va chạm A.txt/a.txt trên /mnt/d");
 }
 
+static int check_single_session(unsigned short port, int owner)
+{
+    int next = connect_test_server(port);
+    assert(next >= 0);
+    tcp_login(next, "owner");
+    tcp_expect(next, "514 Already Authenticated");
+
+    /* Chờ server dọn session trước khi dùng lại tài khoản. */
+    char byte;
+    assert(shutdown(owner, SHUT_WR) == 0 && recv(owner, &byte, 1, 0) == 0);
+    assert(close(owner) == 0);
+    tcp_login_as(next, "owner");
+    puts("PASS: single session and login after disconnect");
+    return next;
+}
+
 int main(void)
 {
     PGconn *conn = test_db();
     if (!conn) return 0;
+    enable_fixture_login(conn);
     char tmp[PATH_MAX];
     fs_test_mkdir(tmp, "e2e");
     unsigned short port = start_test_server();
@@ -140,8 +157,9 @@ int main(void)
     tcp_expect(member, "515 User Not Authenticated");
     tcp_send(member, "DOWNLOAD 1");
     tcp_expect(member, "515 User Not Authenticated");
-    tcp_login_as(owner, 1);
-    tcp_login_as(member, 2);
+    tcp_login_as(owner, "owner");
+    owner = check_single_session(port, owner);
+    tcp_login_as(member, "member");
     tcp_send(owner, "UPLOAD 1 0 bad/name 0");
     tcp_expect(owner, "536 File Size Invalid");
     tcp_send(owner, "UPLOAD 1 0 .upload-fake 0");
@@ -160,7 +178,7 @@ int main(void)
     tcp_expect(owner, "525 File Not Found");
     tcp_send(owner, "GROUP_CREATE integration");
     tcp_expect(owner, "220 Creation Successful\r\n3");
-    sql(conn, "INSERT INTO users_groups VALUES (2,3,false)");
+    sql(conn, "INSERT INTO users_groups VALUES (2,3,false),(3,3,false)");
     tcp_send(member, "GROUP_LIST");
     char result[2048];
     assert(recv_until_terminator(member, result, sizeof(result), "\r\n\r\n") == 0);
@@ -190,7 +208,7 @@ int main(void)
     expect_download(owner, remaining, "first");
     upload_races(conn, owner, member);
     case_collision(owner);
-    tcp_login_as(partial, 1);
+    tcp_login_as(partial, "other");
     int channel = start_upload(partial, "partial");
     assert(send_all(channel, "p", 1) == 0 && close(channel) == 0);
     tcp_expect(partial, "402 Transfer Interrupted");

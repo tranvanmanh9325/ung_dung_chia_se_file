@@ -13,6 +13,7 @@
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "fs_db.h"
 #include "../src/server/util/server_utils.h"
 
 static inline struct sockaddr_in loopback(unsigned short port)
@@ -53,7 +54,6 @@ static inline int open_test_data(int fd)
 }
 
 static pid_t child_server;
-static int probe_fd = -1;
 
 static inline void stop_test_server(void)
 {
@@ -61,10 +61,6 @@ static inline void stop_test_server(void)
         kill(child_server, SIGTERM);
         waitpid(child_server, NULL, 0);
         child_server = 0;
-    }
-    if (probe_fd >= 0) {
-        close(probe_fd);
-        probe_fd = -1;
     }
 }
 
@@ -83,6 +79,7 @@ static inline unsigned short start_test_server(void)
     char text[16];
     snprintf(text, sizeof(text), "%hu", port);
     assert(setenv("SERVER_PORT", text, 1) == 0);
+    assert(setenv("LOG_FILE", "logs/server.log", 1) == 0);
     child_server = fork();
     assert(child_server >= 0);
     if (!child_server) {
@@ -97,11 +94,7 @@ static inline unsigned short start_test_server(void)
     for (int i = 0; i < 100; ++i) {
         fd = connect_test_server(port);
         if (fd >= 0) {
-            assert(send_all(fd, "LOGIN 1\r\n", sizeof("LOGIN 1\r\n") - 1) == 0);
-            char reply[64];
-            assert(recv_until_terminator(fd, reply, sizeof(reply), "\r\n\r\n") == 0);
-            assert(strcmp(reply, "211 Login Successful") == 0);
-            probe_fd = fd;
+            assert(close(fd) == 0);
             return port;
         }
         assert(waitpid(child_server, NULL, WNOHANG) == 0);
@@ -126,11 +119,17 @@ static inline void tcp_expect(int fd, const char *line)
     assert(strcmp(got, line) == 0);
 }
 
-static inline void tcp_login_as(int fd, long user)
+static inline void tcp_login(int fd, const char *user)
 {
-    char line[64];
-    snprintf(line, sizeof(line), "LOGIN %ld", user);
+    char line[128];
+    int n = snprintf(line, sizeof(line), "LOGIN %s " FS_TEST_PASSWORD, user);
+    assert(n > 0 && (size_t)n < sizeof(line));
     tcp_send(fd, line);
+}
+
+static inline void tcp_login_as(int fd, const char *user)
+{
+    tcp_login(fd, user);
     tcp_expect(fd, "211 Login Successful");
 }
 
