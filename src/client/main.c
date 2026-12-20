@@ -62,7 +62,7 @@ static void run_storage(int server_fd, const Group *group)
     long directory_stack[MAX_DIR_DEPTH];
     size_t depth = 0;
 
-    for (;;) {
+    while (1) {
         Entry *entries = NULL;
         size_t count = 0;
         int code = handle_list_directory(server_fd, group->id, directory_id, &entries, &count);
