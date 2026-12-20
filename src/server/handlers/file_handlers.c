@@ -23,39 +23,20 @@
 #include <unistd.h>
 
 static int announce_passive_endpoint(int client_fd, int listener_fd) {
-    struct sockaddr_in control_address = {0};
     struct sockaddr_in data_address = {0};
-    socklen_t address_length = sizeof(control_address);
-
-    if (getsockname(client_fd, (struct sockaddr *)&control_address,
-                    &address_length) < 0) {
+    socklen_t address_length = sizeof(data_address);
+    if (getsockname(listener_fd, (struct sockaddr *)&data_address, &address_length) < 0) {
         return -1;
     }
 
-    address_length = sizeof(data_address);
-    if (getsockname(listener_fd, (struct sockaddr *)&data_address,
-                    &address_length) < 0) {
-        return -1;
-    }
-
-    unsigned int ip = ntohl(control_address.sin_addr.s_addr);
     unsigned int port = ntohs(data_address.sin_port);
     char response[128];
     int response_length = snprintf(
         response,
         sizeof(response),
-        "264 Passive Data Connection Ready\r\n%u|%u|%u|%u|%u|%u\r\n\r\n",
-        (ip >> 24) & 255,
-        (ip >> 16) & 255,
-        (ip >> 8) & 255,
-        ip & 255,
-        port / 256,
-        port % 256
+        "264 Passive Data Connection Ready\r\n%u\r\n\r\n",
+        port
     );
-
-    if (response_length < 0 || (size_t)response_length >= sizeof(response)) {
-        return -1;
-    }
 
     return send_all(client_fd, response, (size_t)response_length);
 }

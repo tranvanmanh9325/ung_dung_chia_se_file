@@ -48,8 +48,21 @@ int start_passive_listener(int client_fd) {
         return -1;
     }
 
-    addr.sin_port = 0;
-    if (bind(data_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+    int bound = 0;
+    for (int port = PASSIVE_PORT_MIN; port <= PASSIVE_PORT_MAX; ++port) {
+        addr.sin_port = htons((unsigned short)port);
+        if (bind(data_fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+            bound = 1;
+            break;
+        }
+        if (errno != EADDRINUSE) {
+            close(data_fd);
+            return -1;
+        }
+    }
+
+    if (!bound) {
+        errno = EADDRINUSE;
         close(data_fd);
         return -1;
     }
