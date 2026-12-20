@@ -75,20 +75,6 @@ int start_passive_listener(int client_fd) {
     return data_fd;
 }
 
-int accept_passive_connection(int listener_fd) {
-    const struct timeval timeout = { .tv_sec = 60 };
-    int data_fd = -1;
-    if (setsockopt(listener_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0) {
-        do {
-            data_fd = accept(listener_fd, NULL, NULL);
-        } while (data_fd < 0 && errno == EINTR);
-    }
-    int err = errno;
-    close(listener_fd);
-    if (data_fd < 0) errno = err;
-    return data_fd;
-}
-
 int start_server(int port) {
 
     int server_fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);

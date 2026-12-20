@@ -34,7 +34,6 @@ int recv_until_terminator(int socket_fd, char* buffer, size_t capacity, const ch
 
 // File transfer
 int start_passive_listener(int client_fd);
-int accept_passive_connection(int data_listener_fd);
 int send_file(int socket_fd, const char* filepath, size_t size);
 int recv_file(int socket_fd, const char* filepath, size_t size);
 
