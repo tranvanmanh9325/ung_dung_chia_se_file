@@ -229,9 +229,10 @@ void ui_print_invites_screen(const Invite *invites, size_t count)
     puts("0. Back");
 }
 
-void ui_print_storage(long directory_id, const Entry *entries, size_t count)
+void ui_print_storage(const char *directory_path, const Entry *entries, size_t count)
 {
-    printf("\n========== Storage: %s =========\n", directory_id == 0 ? "root/" : "current/");
+    printf("\n========== Storage: %s =========\n",
+           directory_path == NULL ? "root/" : directory_path);
     if (count == 0) puts("  (empty)");
     for (size_t i = 0; i < count; ++i) {
         const char *suffix = strcmp(entries[i].type, "DIRECTORY") == 0 ? "/" : "";

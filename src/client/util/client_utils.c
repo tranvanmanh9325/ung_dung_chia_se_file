@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <unistd.h>
 #include "../../common/constants.h"
+#include "../../common/response_codes.h"
 #include "client_utils.h"
 
 int recv_all(int fd, void *buffer, size_t length)
@@ -28,14 +29,28 @@ int recv_all(int fd, void *buffer, size_t length)
     return 0;
 }
 
-int open_passive_connection(int control_fd)
+int open_passive_connection(int control_fd, int *response_code)
 {
     char response[128];
+    char body[64];
     unsigned int ip1, ip2, ip3, ip4;
     unsigned int port1, port2;
 
+    if (response_code != NULL) {
+        *response_code = -1;
+    }
+
     if (recv_until_terminator(control_fd, response, sizeof(response), "\r\n\r\n") < 0)
         return -1;
+
+    int code;
+    parse_response(response, strlen(response), &code, body);
+    if (code != RESPONSE_PASSIVE_DATA_CONNECTION_READY) {
+        if (response_code != NULL) {
+            *response_code = code;
+        }
+        return -1;
+    }
 
     if (sscanf(response,
                "264 Passive Data Connection Ready\r\n%u|%u|%u|%u|%u|%u",

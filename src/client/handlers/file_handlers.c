@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -16,6 +17,12 @@ int handle_upload_file(int server_fd, long group_id, const char *filename,
         parent_id < 0 || local_path == NULL) {
         return -1;
     }
+
+    FILE *source = fopen(local_path, "rb");
+    if (source == NULL) {
+        return -1;
+    }
+    fclose(source);
 
     char request[BUFFER_SIZE];
     int request_length = snprintf(request, sizeof(request),
@@ -28,9 +35,10 @@ int handle_upload_file(int server_fd, long group_id, const char *filename,
         return -1;
     }
 
-    int data_fd = open_passive_connection(server_fd);
+    int passive_code;
+    int data_fd = open_passive_connection(server_fd, &passive_code);
     if (data_fd < 0) {
-        return -1;
+        return passive_code > 0 ? passive_code : -1;
     }
 
     int code = client_receive_response(server_fd);
@@ -46,8 +54,9 @@ int handle_upload_file(int server_fd, long group_id, const char *filename,
     }
 
     if (send_file(data_fd, local_path, filesize) < 0) {
+        shutdown(data_fd, SHUT_WR);
         close(data_fd);
-        return -1;
+        return client_receive_response(server_fd);
     }
 
     close(data_fd);
@@ -115,9 +124,10 @@ int handle_download_file(int server_fd, long entry_id, const char *local_path,
         return -1;
     }
 
-    int data_fd = open_passive_connection(server_fd);
+    int passive_code;
+    int data_fd = open_passive_connection(server_fd, &passive_code);
     if (data_fd < 0) {
-        return -1;
+        return passive_code > 0 ? passive_code : -1;
     }
 
     int code = client_receive_response(server_fd);

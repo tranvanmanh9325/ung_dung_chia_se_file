@@ -60,6 +60,8 @@ static void run_storage(int server_fd, const Group *group)
 {
     long directory_id = 0;
     long directory_stack[MAX_DIR_DEPTH];
+    char directory_names[MAX_DIR_DEPTH][MAX_ENTRY_NAME_LENGTH + 1];
+    char directory_path[1024] = "root/";
     size_t depth = 0;
 
     while (1) {
@@ -71,7 +73,7 @@ static void run_storage(int server_fd, const Group *group)
             free(entries);
             return;
         }
-        ui_print_storage(directory_id, entries, count);
+        ui_print_storage(directory_path, entries, count);
 
         long action;
         if (choose_number("Storage action: ", &action) < 0) {
@@ -80,8 +82,25 @@ static void run_storage(int server_fd, const Group *group)
         }
         if (action == 0) { free(entries); return; }
         if (action == 2) {
-            if (depth > 0) directory_id = directory_stack[--depth];
-            else puts("Already at the group root.");
+            if (depth > 0) {
+                depth -= 1;
+                directory_id = directory_stack[depth];
+
+                snprintf(directory_path, sizeof(directory_path), "root/");
+                for (size_t i = 0; i < depth; ++i) {
+                    size_t used = strlen(directory_path);
+                    int path_length = snprintf(directory_path + used,
+                                               sizeof(directory_path) - used,
+                                               "%s/", directory_names[i]);
+                    if (path_length < 0 ||
+                        (size_t)path_length >= sizeof(directory_path) - used) {
+                        directory_path[0] = '\0';
+                        break;
+                    }
+                }
+            } else {
+                puts("Already at the group root.");
+            }
             free(entries);
             continue;
         }
@@ -103,7 +122,20 @@ static void run_storage(int server_fd, const Group *group)
                 puts("Directory nesting is too deep.");
                 break;
             }
+
+            size_t path_used = strlen(directory_path);
+            int path_length = snprintf(directory_path + path_used,
+                                       sizeof(directory_path) - path_used,
+                                       "%s/", entry->name);
+            if (path_length < 0 ||
+                (size_t)path_length >= sizeof(directory_path) - path_used) {
+                puts("Directory path is too long to display.");
+                break;
+            }
+
             directory_stack[depth++] = directory_id;
+            snprintf(directory_names[depth - 1], sizeof(directory_names[depth - 1]),
+                     "%s", entry->name);
             directory_id = item_id;
             break;
         }

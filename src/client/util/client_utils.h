@@ -3,7 +3,7 @@
 
 #include <stdlib.h>
 
-int open_passive_connection(int control_fd);
+int open_passive_connection(int control_fd, int *response_code);
 int client_exchange(int control_fd, const char *request);
 int client_receive_response(int control_fd);
 
