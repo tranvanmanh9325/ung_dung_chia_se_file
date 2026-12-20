@@ -222,12 +222,10 @@ void* handle_client(void* arg) {
         } else if (strcmp(command, "REQUEST_LIST") == 0) {
             char cmd[32];
             long group_id;
-
             if (sscanf(buf, "%31s %ld", cmd, &group_id) != 2) {
                 send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
-
             handle_list_requests(client_fd, &head, group_id, conn, &session_mutex);
             continue;
         }

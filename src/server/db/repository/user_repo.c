@@ -43,11 +43,6 @@ static const char * const QUERY_UPDATE_USERNAME =
     "WHERE id = $1 "
     "RETURNING id;";
 
-static const char * const QUERY_GET_USER_HASH_BY_ID =
-    "SELECT password "
-    "FROM users "
-    "WHERE id = $1;";
-
 static const char * const QUERY_UPDATE_USER_PASSWORD =
     "UPDATE users "
     "SET password = $2 "

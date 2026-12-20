@@ -281,9 +281,8 @@ void handle_whoami(
 
     /* Bước 3: Trả về đúng định dạng Protocol.md. */
     char response[BUFFER_SIZE];
-    snprintf(response, sizeof(response),
-             "213 User Information Retrieved\r\nID|%ld\r\nName|%s\r\n\r\n",
-             user.id, user.name);
+    snprintf(response, sizeof(response), "213 User Information Retrieved\r\nID|%ld\r\nName|%s\r\nJoined at|%s\r\nLast login at|%s\r\n\r\n",
+             user.id, user.name, user.created_at, user.last_login_at);
     send_text(client_fd, response);
     log_activity(user_id, ip, "WHOAMI", 0, user_id, "OK", user.name);
 }

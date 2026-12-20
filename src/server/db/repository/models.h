@@ -1,6 +1,8 @@
 #ifndef MODELS_H
 #define MODELS_H
 
+#include <stddef.h>
+
 typedef struct {
     long id;
     char name[65];
@@ -24,6 +26,7 @@ typedef struct {
     char name[256];
     char type[17];
     char path[1025];
+    size_t size;
 
     long uploader_id;       // FK to User.id
     long group_id;          // FK to Group.id

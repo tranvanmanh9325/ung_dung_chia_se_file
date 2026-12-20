@@ -609,7 +609,7 @@ void handle_list_requests(
     }
 
     // Send the response header.
-    strcpy(response, "222 Request List Successful\r\n");
+    strcpy(response, "231 Request Listed\r\n");
     send_all(client_fd, response, strlen(response));
 
     // Send each request.
@@ -1045,3 +1045,4 @@ void handle_process_invite(
 
     send_all(client_fd, response, strlen(response));
 }
+
