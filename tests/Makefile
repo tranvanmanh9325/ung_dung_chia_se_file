@@ -51,7 +51,7 @@ $(OUT)/test_fs_%: unit/test_fs_%.c $(LIB_SRC) $(HEADERS) Makefile | $(OUT)
 $(OUT)/test_fs_file_ops: EXTRA_SRC = ../src/server/handlers/file_handlers.c
 $(OUT)/test_fs_file_ops: ../src/server/handlers/file_handlers.c
 
-TRANSFER_WRAPS := statvfs64 setsockopt fclose recv_file send_file entry_create
+TRANSFER_WRAPS := setsockopt fclose recv_file send_file entry_create
 $(OUT)/test_fs_transfer_faults: unit/test_fs_transfer_faults.c $(LIB_SRC) ../src/server/handlers/file_handlers.c $(HEADERS) Makefile | $(OUT)
 	$(CC) $(CFLAGS) $(filter %.c,$^) $(foreach sym,$(TRANSFER_WRAPS),-Wl,--wrap=$(sym)) $(LDLIBS) -o $@
 
