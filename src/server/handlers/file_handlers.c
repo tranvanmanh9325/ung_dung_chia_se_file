@@ -320,10 +320,14 @@ void handle_download_file(
     int err = errno;
     close(data_fd);
     const char *reply;
-    if (sent == 0) reply = "253 File Download Successful";
+    if (sent == 0)
+    reply = "253 File Download Successful\r\n\r\n";
     else if (err == EAGAIN || err == EWOULDBLOCK || err == ETIMEDOUT)
-        reply = "406 Transfer Timeout";
-    else reply = "402 Transfer Interrupted";
+        reply = "406 Transfer Timeout\r\n\r\n";
+    else
+        reply = "402 Transfer Interrupted\r\n\r\n";
+
+    send_all(client_fd, reply, strlen(reply));
     send_all(client_fd, reply, strlen(reply));
 }
 
