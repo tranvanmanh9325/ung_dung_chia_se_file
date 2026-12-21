@@ -1,4 +1,3 @@
-#define _XOPEN_SOURCE 700
 #include "file_handlers.h"
 #include "../util/server_utils.h"
 #include "../db/database.h"
@@ -12,12 +11,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/socket.h>
@@ -43,151 +42,189 @@ static int announce_passive_endpoint(int client_fd, int listener_fd) {
     return send_all(client_fd, response, (size_t)response_length);
 }
 
-
-void handle_upload_file(int client_fd, Session **head, PGconn *conn, long group, const char *name, long parent_id, size_t size)
+static int set_transfer_timeout(int fd, int option)
 {
-    char response[128];
-    char parent_path[MAX_PATH_LENGTH];
-    char file_path[MAX_PATH_LENGTH];
+    const struct timeval timeout = { .tv_sec = 60 };
+    return setsockopt(fd, SOL_SOCKET, option, &timeout, sizeof(timeout));
+}
 
-    printf("[UPLOAD] group=%ld parent=%ld name=%s size=%zu\n",
-           group, parent_id, name != NULL ? name : "(null)", size);
+static bool transfer_timeout(int err)
+{
+    return err == EAGAIN || err == EWOULDBLOCK || err == ETIMEDOUT;
+}
 
-    if (head == NULL || conn == NULL) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
+static const char *open_passive_data(int control, int option, int *data)
+{
+    // Hai socket có SO_REUSEADDR có thể bind cùng cổng trước khi listen.
+    static pthread_mutex_t passive_mutex = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&passive_mutex);
+    int listener = start_passive_listener(control);
+    pthread_mutex_unlock(&passive_mutex);
+    if (listener < 0) return "500 Server Error";
+    if (set_transfer_timeout(listener, SO_RCVTIMEO) < 0 ||
+        announce_passive_endpoint(control, listener) < 0) {
+        close(listener);
+        return "500 Server Error";
+    }
+    int fd;
+    do {
+        fd = accept(listener, NULL, NULL);
+    } while (fd < 0 && errno == EINTR);
+    int err = errno;
+    close(listener);
+    if (fd < 0) return transfer_timeout(err) ? "406 Transfer Timeout" : "402 Transfer Interrupted";
+    if (set_transfer_timeout(fd, option) < 0) {
+        close(fd);
+        return "500 Server Error";
+    }
+    *data = fd;
+    return NULL;
+}
+
+static int transfer_ready(int control, size_t size)
+{
+    char reply[128];
+    int n = snprintf(reply, sizeof(reply),
+                     "260 Transfer Ready\r\n\r\n261 Transfer Started %zu\r\n\r\n", size);
+    return n < 0 || (size_t)n >= sizeof(reply) ? -1 : send_all(control, reply, (size_t)n);
+}
+
+static const char *upload_target(PGconn *conn, long group, long parent_id,
+                                  const char *name, char *parent, char *path)
+{
+    int rc = get_directory_entry_info(conn, group, parent_id, parent, MAX_PATH_LENGTH);
+    if (rc < 0) return "500 Server Error";
+    if (rc > 0) return "515 Group Access Denied";
+
+    bool taken;
+    if (entry_name_taken(conn, group, parent_id, name, &taken) != 0) return "500 Server Error";
+    if (taken) return "527 File Already Exists";
+    int n = snprintf(path, MAX_PATH_LENGTH, "%s/%s", parent, name);
+    if (n < 0 || n >= MAX_PATH_LENGTH || !fs_path_is_safe(parent)) return "500 Server Error";
+    struct stat st;
+    if (lstat(path, &st) == 0) return "527 File Already Exists";
+    if (errno != ENOENT) return "500 Server Error";
+    return NULL;
+}
+
+static const char *receive_upload(int control, const char *temp, size_t size)
+{
+    int data;
+    const char *reply = open_passive_data(control, SO_RCVTIMEO, &data);
+    if (reply) return reply;
+    int rc = transfer_ready(control, size);
+    if (!rc) rc = recv_file(data, temp, size);
+    int err = errno;
+    if (rc < 0) shutdown(data, SHUT_RD);
+    close(data);
+    if (!rc) return NULL;
+    if (err == ENOSPC) return "540 Insufficient Storage";
+    if (transfer_timeout(err)) return "406 Transfer Timeout";
+    return "402 Transfer Interrupted";
+}
+
+static const char *prepare_upload(PGconn *conn, long group, long parent_id,
+                                  const char *name, size_t size, char *temp, size_t cap)
+{
+    char parent[MAX_PATH_LENGTH], path[MAX_PATH_LENGTH];
+    const char *reply = upload_target(conn, group, parent_id, name, parent, path);
+    if (reply) return reply;
+    struct statvfs space;
+    if (statvfs(parent, &space) < 0 || space.f_frsize == 0)
+        return "404 Storage Temporarily Unavailable";
+    uintmax_t required = (uintmax_t)size + 16 * 1024 * 1024;
+    if (space.f_bavail < required / space.f_frsize + (required % space.f_frsize != 0))
+        return "540 Insufficient Storage";
+    if (fs_temp_name(group, "upload", temp, cap) < 0)
+        return "404 Storage Temporarily Unavailable";
+    int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0)
+        return errno == ENOSPC ? "540 Insufficient Storage" : "404 Storage Temporarily Unavailable";
+    if (close(fd) == 0) return NULL;
+    int err = errno;
+    unlink(temp);
+    return err == ENOSPC ? "540 Insufficient Storage" : "404 Storage Temporarily Unavailable";
+}
+
+static const char *publish_upload(PGconn *conn, long group, long parent_id, long user,
+                                  const char *name, const char *temp)
+{
+    char parent[MAX_PATH_LENGTH], path[MAX_PATH_LENGTH];
+    const char *reply = upload_target(conn, group, parent_id, name, parent, path);
+    if (reply) return reply;
+    if (fs_rename_new(temp, path) < 0) {
+        if (errno == EEXIST) return "527 File Already Exists";
+        if (errno == ENOSPC) return "540 Insufficient Storage";
+        return "500 Server Error";
+    }
+    int rc = entry_create(conn, group, parent_id, name, "FILE", user, NULL);
+    if (!rc) return NULL;
+    /* Chỉ xoá file vừa công bố khi metadata không lưu được. */
+    if (unlink(path) < 0) perror("upload rollback");
+    return rc == ENTRY_UNIQUE ? "527 File Already Exists" : "500 Server Error";
+}
+
+void handle_upload_file(int fd, Session **head, PGconn *conn, long group,
+                        const char *name, long parent_id, size_t size)
+{
+    if (!head || !conn) {
+        fs_send_status(fd, "500 Server Error");
         return;
     }
-
-    Session *session = get_session(head, client_fd, &session_mutex);
-    if (session == NULL || !session->logged_in || session->user_id <= 0) {
-        strcpy(response, "515 User Not Authenticated\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
+    Session *session = get_session(head, fd, &session_mutex);
+    if (!session || !session->logged_in || session->user_id <= 0) {
+        fs_send_status(fd, "515 User Not Authenticated");
         return;
     }
-
+    long user = session->user_id;
     if (!fs_user_name(name) || size > (size_t)LLONG_MAX) {
-        strcpy(response, "536 File Size Invalid\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
+        fs_send_status(fd, "536 File Size Invalid");
         return;
     }
     if (group <= 0 || parent_id < 0) {
-        strcpy(response, "551 Group Not Found\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
+        fs_send_status(fd, "551 Group Not Found");
+        return;
+    }
+    bool ok;
+    if (check_group_exists(conn, group, &ok) < 0) {
+        fs_send_status(fd, "500 Server Error");
+        return;
+    }
+    if (!ok) {
+        fs_send_status(fd, "551 Group Not Found");
+        return;
+    }
+    if (check_group_member(conn, group, user, &ok) < 0) {
+        fs_send_status(fd, "500 Server Error");
+        return;
+    }
+    if (!ok) {
+        fs_send_status(fd, "515 Group Access Denied");
         return;
     }
 
-    bool exists = false;
-    bool is_member = false;
-    if (check_group_exists(conn, group, &exists) < 0 ||
-        check_group_member(conn, group, session->user_id, &is_member) < 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-    if (!exists) {
-        strcpy(response, "551 Group Not Found\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-    if (!is_member) {
-        strcpy(response, "515 Group Access Denied\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
+    char temp[128];
+    pthread_mutex_lock(&fs_tree_mutex);
+    const char *reply = prepare_upload(conn, group, parent_id, name, size, temp, sizeof(temp));
+    pthread_mutex_unlock(&fs_tree_mutex);
+    if (reply) {
+        fs_send_status(fd, reply);
         return;
     }
 
-    int parent_result = get_directory_entry_info(
-        conn, group, parent_id, parent_path, sizeof(parent_path));
-    if (parent_result != 0 || !fs_path_is_safe(parent_path)) {
-        strcpy(response, parent_result > 0
-            ? "515 Group Access Denied\r\n\r\n"
-            : "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    reply = receive_upload(fd, temp, size);
+    if (!reply) {
+        /* Kiểm tra tên đích và chốt file dưới cùng mutex với RENAME. */
+        pthread_mutex_lock(&fs_tree_mutex);
+        reply = publish_upload(conn, group, parent_id, user, name, temp);
+        pthread_mutex_unlock(&fs_tree_mutex);
     }
-
-    int path_length = snprintf(file_path, sizeof(file_path), "%s/%s",
-                               parent_path, name);
-    if (path_length < 0 || (size_t)path_length >= sizeof(file_path)) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
+    if (reply) {
+        if (unlink(temp) < 0 && errno != ENOENT) perror("upload cleanup");
+    } else {
+        reply = "252 File Upload Successful";
     }
-
-    bool name_taken = false;
-    if (entry_name_taken(conn, group, parent_id, name, &name_taken) != 0) {
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-    if (name_taken) {
-        strcpy(response, "527 File Already Exists\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    printf("[UPLOAD] Opening passive listener\n");
-    int listener_fd = start_passive_listener(client_fd);
-    if (listener_fd < 0 || announce_passive_endpoint(client_fd, listener_fd) < 0) {
-        if (listener_fd >= 0) close(listener_fd);
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        printf("[UPLOAD] Could not open passive listener: %s\n", strerror(errno));
-        return;
-    }
-
-    printf("[UPLOAD] Waiting for data connection\n");
-    int data_fd = accept(listener_fd, NULL, NULL);
-    close(listener_fd);
-    if (data_fd < 0) {
-        strcpy(response, "402 Transfer Interrupted\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        printf("[UPLOAD] Data connection failed: %s\n", strerror(errno));
-        return;
-    }
-
-    const struct timeval timeout = { .tv_sec = 60 };
-    if (setsockopt(data_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0) {
-        close(data_fd);
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
-    int response_length = snprintf(
-        response, sizeof(response),
-        "260 Transfer Ready\r\n\r\n261 Transfer Started %zu\r\n\r\n", size);
-    if (response_length < 0 || (size_t)response_length >= sizeof(response) ||
-        send_all(client_fd, response, (size_t)response_length) < 0) {
-        close(data_fd);
-        return;
-    }
-
-    printf("[UPLOAD] Receiving file bytes\n");
-    if (recv_file(data_fd, file_path, size) < 0) {
-        close(data_fd);
-        unlink(file_path);
-        strcpy(response, "402 Transfer Interrupted\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        printf("[UPLOAD] Receive failed: %s\n", strerror(errno));
-        return;
-    }
-    close(data_fd);
-
-    int entry_result = entry_create(conn, group, parent_id, name, "FILE",
-                                    session->user_id, NULL);
-    if (entry_result != 0) {
-        unlink(file_path);
-        strcpy(response, entry_result == ENTRY_UNIQUE
-            ? "527 File Already Exists\r\n\r\n" : "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        printf("[UPLOAD] Could not save file entry\n");
-        return;
-    }
-
-    strcpy(response, "252 File Upload Successful\r\n\r\n");
-    send_all(client_fd, response, strlen(response));
-    printf("[UPLOAD] Complete\n");
+    fs_send_status(fd, reply);
 }
 
 void handle_download_file(
@@ -284,43 +321,18 @@ void handle_download_file(
     // Get the actual file size.
     size_t filesize = (size_t)file_stat.st_size;
 
-    int listener_fd = start_passive_listener(client_fd);
-    if (listener_fd < 0) {
-        fs_send_status(client_fd, "500 Server Error");
+    int data;
+    const char *reply = open_passive_data(client_fd, SO_SNDTIMEO, &data);
+    if (reply) {
+        fs_send_status(client_fd, reply);
         return;
     }
-    if (announce_passive_endpoint(client_fd, listener_fd) < 0) {
-        close(listener_fd);
-        fs_send_status(client_fd, "500 Server Error");
-        return;
-    }
-
-    int data_fd = accept(listener_fd, NULL, NULL);
-    close(listener_fd);
-    if (data_fd < 0) {
-        fs_send_status(client_fd, "402 Transfer Interrupted");
-        return;
-    }
-
-    const struct timeval send_timeout = { .tv_sec = 60 };
-    if (setsockopt(data_fd, SOL_SOCKET, SO_SNDTIMEO,
-                   &send_timeout, sizeof(send_timeout)) < 0) {
-        close(data_fd);
-        fs_send_status(client_fd, "500 Server Error");
-        return;
-    }
-    int response_length = snprintf(response, sizeof(response),
-                                   "260 Transfer Ready\r\n\r\n"
-                                   "261 Transfer Started %zu\r\n\r\n", filesize);
-    int sent = response_length < 0 || (size_t)response_length >= sizeof(response)
-        ? -1 : send_all(client_fd, response, (size_t)response_length);
-    if (!sent) sent = send_file(data_fd, file_path, filesize);
+    int sent = transfer_ready(client_fd, filesize);
+    if (!sent) sent = send_file(data, file_path, filesize);
     int err = errno;
-    close(data_fd);
-    const char *reply;
+    close(data);
     if (sent == 0) reply = "253 File Download Successful";
-    else if (err == EAGAIN || err == EWOULDBLOCK || err == ETIMEDOUT)
-        reply = "406 Transfer Timeout";
+    else if (transfer_timeout(err)) reply = "406 Transfer Timeout";
     else reply = "402 Transfer Interrupted";
     fs_send_status(client_fd, reply);
 }
@@ -333,5 +345,3 @@ void handle_delete_file(int client_fd)
     strcpy(response, "500 Server Error\r\n\r\n");
     send_all(client_fd, response, strlen(response));
 }
-
-
