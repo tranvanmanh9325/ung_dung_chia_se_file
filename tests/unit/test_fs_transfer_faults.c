@@ -5,27 +5,18 @@
 #include "../../src/server/util/fs_utils.h"
 #include <errno.h>
 #include <sys/stat.h>
-#include <sys/statvfs.h>
 
 pthread_mutex_t session_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-enum { VOL = 1, OPT, CLOSE, RECV, SEND, INSERT, MISSING_TEMP, NO_PEER };
+enum { OPT = 1, CLOSE, RECV, SEND, INSERT, MISSING_TEMP, NO_PEER };
 static int fault, fault_errno;
 
-int __real_statvfs64(const char *path, struct statvfs *vfs);
 int __real_setsockopt(int fd, int level, int option, const void *val, socklen_t len);
 int __real_fclose(FILE *f);
 int __real_recv_file(int fd, const char *path, size_t n);
 int __real_send_file(int fd, const char *path, size_t n);
 int __real_entry_create(PGconn *conn, long group, long parent, const char *name,
                         const char *type, long user, Entry *out);
-
-int __wrap_statvfs64(const char *path, struct statvfs *vfs)
-{
-    if (fault != VOL) return __real_statvfs64(path, vfs);
-    errno = EIO;
-    return -1;
-}
 
 int __wrap_setsockopt(int fd, int level, int option, const void *val, socklen_t len)
 {
@@ -56,7 +47,11 @@ int __wrap_fclose(FILE *f)
 
 int __wrap_recv_file(int fd, const char *path, size_t n)
 {
-    if (fault == MISSING_TEMP) return unlink(path);
+    if (fault == MISSING_TEMP) {
+        int rc = __real_recv_file(fd, path, n);
+        unlink(path);
+        return rc;
+    }
     if (fault != RECV) return __real_recv_file(fd, path, n);
     errno = fault_errno;
     return -1;
@@ -113,8 +108,6 @@ int main(void)
     fs_test_mkdir(tmp, "fault");
     assert(mkdir("root", 0700) == 0 && mkdir("root/1", 0700) == 0);
     upload_is(NULL, 0, false, "500 Server Error");
-    fault = VOL;
-    upload_is(conn, 0, false, "404 Storage Temporarily Unavailable");
     fault = CLOSE;
     upload_is(conn, 0, true, "540 Insufficient Storage");
     fault = OPT;

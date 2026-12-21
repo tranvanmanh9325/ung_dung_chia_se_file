@@ -4,7 +4,7 @@ set -eu
 work=$(mktemp -d "${FS_TEST_DIR:-/tmp}/fs_smoke_XXXXXX")
 cd "$work"
 log=server-test.log
-export DATABASE_URL=dbname=fileshare_test SERVER_PORT=18001
+export DATABASE_URL=dbname=fileshare_hotfix_test SERVER_PORT=18001
 export LOG_FILE=logs/server.log
 "$1" >"$log" 2>&1 &
 pid=$!
