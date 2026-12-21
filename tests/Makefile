@@ -15,7 +15,7 @@ COV_LDFLAGS := -Wl,--wrap=accept,--wrap=start_server
 endif
 
 SRC := $(shell find ../src/server -name '*.c')
-TEST_SRC := $(wildcard unit/test_fs_*.c integration/test_fs_*.c)
+TEST_SRC := $(wildcard unit/test_*.c integration/test_*.c)
 ifeq ($(SKIP_LARGE),1)
 TEST_SRC := $(filter-out integration/test_fs_large_transfer.c,$(TEST_SRC))
 endif
@@ -25,11 +25,11 @@ HEADERS := $(shell find ../src -name '*.h')
 HEADERS += $(wildcard *.h)
 .DEFAULT_GOAL := server
 
-.PHONY: server client test smoke coverage load clean
+.PHONY: server client test smoke coverage load load-auth clean
 server: $(OUT)/server
 	cp $< $(BUILD)/server
 
-CLIENT_SRC := $(wildcard ../src/client/*.c ../src/client/util/*.c)
+CLIENT_SRC := $(shell find ../src/client -name '*.c')
 client: $(OUT)/client
 	cp $< $(BUILD)/client
 
@@ -58,11 +58,17 @@ $(OUT)/test_fs_transfer_faults: unit/test_fs_transfer_faults.c $(LIB_SRC) ../src
 $(OUT)/test_fs_%: integration/test_fs_%.c $(LIB_SRC) $(HEADERS) Makefile | $(OUT)
 	$(CC) $(CFLAGS) $< $(LIB_SRC) $(LDLIBS) -o $@
 
+$(OUT)/test_%: unit/test_%.c $(LIB_SRC) $(HEADERS) Makefile | $(OUT)
+	$(CC) $(CFLAGS) $< $(LIB_SRC) $(LDLIBS) -o $@
+
+$(OUT)/test_%: integration/test_%.c $(LIB_SRC) $(HEADERS) Makefile | $(OUT)
+	$(CC) $(CFLAGS) $< $(LIB_SRC) $(LDLIBS) -o $@
+
 smoke: $(OUT)/server
 	bash integration/fs_smoke.sh "$(abspath $<)"
 
 test: smoke $(TEST_BIN)
-	@set -e; export FS_TEST_SERVER="$(abspath $(OUT)/server)"; for test in $(TEST_BIN); do "$$test"; done
+	FS_TEST_SERVER="$(abspath $(OUT)/server)" sh unit/test_main.sh $(TEST_BIN)
 
 $(OUT)/load_fs: load/load_fs.c $(LIB_SRC) $(HEADERS) Makefile | $(OUT)
 	$(CC) $(CFLAGS) $< $(LIB_SRC) $(LDLIBS) -o $@
@@ -70,10 +76,17 @@ $(OUT)/load_fs: load/load_fs.c $(LIB_SRC) $(HEADERS) Makefile | $(OUT)
 load: $(OUT)/server $(OUT)/load_fs
 	FS_TEST_SERVER="$(abspath $(OUT)/server)" $(OUT)/load_fs $(N)
 
+$(OUT)/load_auth: load/load_auth.c $(LIB_SRC) $(HEADERS) Makefile | $(OUT)
+	$(CC) $(CFLAGS) $< $(LIB_SRC) $(LDLIBS) -o $@
+
+load-auth: $(OUT)/server $(OUT)/load_auth
+	FS_TEST_SERVER="$(abspath $(OUT)/server)" $(OUT)/load_auth $(N)
+
 coverage:
 	rm -rf $(BUILD)/cov
 	$(MAKE) COV=1 test
-	gcovr -j 4 --root .. --gcov-object-directory "$(CURDIR)" --filter '$(abspath ../src)/.*(fs_utils|entry_tree_repo|member_handlers|dir_handlers|file_ops_handlers|dir_ops_handlers|fs_commands|fs_dispatch|file_handlers)\.c' --txt - --json $(BUILD)/fs-coverage.json ../build/cov
+	gcovr -j 4 --root .. --gcov-object-directory "$(CURDIR)" --filter '$(abspath ../src/server)/.*(fs_utils|entry_tree_repo|member_handlers|dir_handlers|file_ops_handlers|dir_ops_handlers|fs_dispatch|file_handlers)\.c' --txt - --json $(BUILD)/fs-coverage.json $(BUILD)/cov
+	gcovr -j 4 --root .. --gcov-object-directory "$(CURDIR)" --filter '$(abspath ../src/server)/.*\.c' --txt - --json $(BUILD)/server-coverage.json $(BUILD)/cov
 
 clean:
 	rm -rf $(BUILD)/normal $(BUILD)/san $(BUILD)/cov $(BUILD)/server $(BUILD)/client
