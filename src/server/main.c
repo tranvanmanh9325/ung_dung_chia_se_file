@@ -1,6 +1,7 @@
 #include "main.h"
 #include "../common/constants.h"
 #include "handlers/client_handler.h"
+#include "util/logger.h"
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -16,18 +17,25 @@ pthread_mutex_t session_mutex = PTHREAD_MUTEX_INITIALIZER;
 static void* client_worker(void* arg) {
     int client_fd = *(int*)arg;
     free(arg);
+
     printf("[SERVER] Connection found from socket no. %d\n", client_fd);
+    log_activity(-1, "server", "CONNECT", 0, client_fd, "OK", "connected");
+
     handle_client(&client_fd);
 
+    log_activity(-1, "server", "DISCONNECT", 0, client_fd, "OK", "disconnected");
     remove_session(&head, client_fd, &session_mutex);
     close(client_fd);
     return NULL;
 }
 
 int main(void) {
+    logger_init(NULL);
+
     const char *port = getenv("SERVER_PORT");
     int server_fd = start_server(port && *port ? atoi(port) : PORT);
     if (server_fd < 0) {
+        logger_close();
         return 1;
     }
 
@@ -42,13 +50,22 @@ int main(void) {
             continue;
         }
 
-        int* arg = malloc(sizeof(arg));
-        *arg = client_fd;
-
         if (count_sessions(&head, &session_mutex) >= MAX_CONNECTIONS) {
-            printf("[SERVER Max connections reached.\n");
+            const char* msg = "405 Connection Limit Reached\r\n\r\n";
+            printf("[SERVER] Max connections reached.\n");
+            send_all(client_fd, msg, strlen(msg));
+            log_activity(-1, "server", "CONNECT", 0, 0, "FAIL", "max connections");
+            close(client_fd);
             continue;
         }
+
+        int* arg = malloc(sizeof(int));
+        if (arg == NULL) {
+            perror("malloc");
+            close(client_fd);
+            continue;
+        }
+        *arg = client_fd;
 
         if (add_session(&head, client_fd, &session_mutex) < 0) {
             close(client_fd);
@@ -69,5 +86,6 @@ int main(void) {
     }
 
     close(server_fd);
+    logger_close();
     return 0;
 }

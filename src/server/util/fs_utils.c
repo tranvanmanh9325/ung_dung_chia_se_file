@@ -1,5 +1,6 @@
 #define _XOPEN_SOURCE 700
 #include "fs_utils.h"
+#include "logger.h"
 #include "server_utils.h"
 #include "../db/database.h"
 
@@ -211,4 +212,8 @@ void fs_log(long user_id, const char *action, long entry_id, long group_id, int 
 {
     printf("[FS] user=%ld %s entry=%ld group=%ld status=%d\n",
            user_id, action, entry_id, group_id, code);
+    char detail[64];
+    snprintf(detail, sizeof(detail), "code=%d", code);
+    log_activity(user_id, "server", action, group_id, entry_id,
+                 (code >= 200 && code < 300) ? "OK" : "FAIL", detail);
 }
