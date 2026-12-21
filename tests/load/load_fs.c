@@ -47,10 +47,7 @@ static bool transfer(int fd, const char *command, bool upload)
 {
     if (send_request(fd, command) < 0) return false;
     int data = open_test_data(fd);
-    if (data < 0) {
-        fprintf(stderr, "%s: không mở được kết nối dữ liệu\n", command);
-        return false;
-    }
+    if (data < 0) return false;
     bool ok = response_is(fd, "260 Transfer Ready") && response_is(fd, "261 Transfer Started 3");
     if (ok && upload) ok = send_all(data, "abc", 3) == 0;
     if (ok && !upload) {
@@ -59,9 +56,7 @@ static bool transfer(int fd, const char *command, bool upload)
              !memcmp(body, "abc", sizeof(body)) && recv(data, body, 1, 0) == 0;
     }
     close(data);
-    ok = ok && response_is(fd, upload ? "252 File Upload Successful" : "253 File Download Successful");
-    if (!ok) fprintf(stderr, "%s: truyền dữ liệu hoặc phản hồi sai\n", command);
-    return ok;
+    return ok && response_is(fd, upload ? "252 File Upload Successful" : "253 File Download Successful");
 }
 
 static bool run_loop(int fd, Worker *w, int iteration)

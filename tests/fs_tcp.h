@@ -14,7 +14,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "fs_db.h"
-#include "../src/common/constants.h"
 #include "../src/server/util/server_utils.h"
 
 static inline struct sockaddr_in loopback(unsigned short port)
@@ -39,11 +38,12 @@ static inline int connect_test_server(unsigned short port)
 static inline int passive_port(int fd)
 {
     char reply[128], extra;
-    unsigned port;
+    unsigned high, low;
     if (recv_until_terminator(fd, reply, sizeof(reply), "\r\n\r\n") < 0) return -1;
-    int n = sscanf(reply, "264 Passive Data Connection Ready\r\n%5u%c", &port, &extra);
-    if (n != 1 || port < PASSIVE_PORT_MIN || port > PASSIVE_PORT_MAX) return -1;
-    return (int)port;
+    int n = sscanf(reply, "264 Passive Data Connection Ready\r\n127|0|0|1|%u|%u%c",
+                   &high, &low, &extra);
+    if (n != 2 || high > 255 || low > 255 || (high == 0 && low == 0)) return -1;
+    return (int)(high * 256 + low);
 }
 
 static inline int open_test_data(int fd)
