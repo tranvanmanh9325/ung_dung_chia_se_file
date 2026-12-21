@@ -72,23 +72,18 @@ void handle_see_all_groups(
             groups[i].owner_id,
             groups[i].created_at
         );
+
         if (written < 0 || (size_t)written >= sizeof(response) - used) {
             free(groups);
             strcpy(response, "500 Server Error\r\n\r\n");
             send_all(client_fd, response, strlen(response));
             return;
         }
-        used += (size_t)written;
+
+        used += written;
     }
 
-    int written = snprintf(response + used, sizeof(response) - used, "\r\n");
-    if (written < 0 || (size_t)written >= sizeof(response) - used) {
-        free(groups);
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
+    strcat(response, "\r\n");
     free(groups);
 
     send_all(client_fd, response, strlen(response));
@@ -230,23 +225,18 @@ void handle_search_group(
             groups[i].owner_id,
             groups[i].created_at
         );
+
         if (written < 0 || (size_t)written >= sizeof(response) - used) {
             free(groups);
             strcpy(response, "500 Server Error\r\n\r\n");
             send_all(client_fd, response, strlen(response));
             return;
         }
-        used += (size_t)written;
+
+        used += written;
     }
 
-    int written = snprintf(response + used, sizeof(response) - used, "\r\n");
-    if (written < 0 || (size_t)written >= sizeof(response) - used) {
-        free(groups);
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
-
+    strcat(response, "\r\n");
     free(groups);
 
     send_all(client_fd, response, strlen(response));
@@ -427,15 +417,8 @@ void handle_list_all_members(
             return;
         }
     }
-
-    size_t used = strlen(response);
-    int written = snprintf(response + used, sizeof(response) - used, "\r\n");
-    if (written < 0 || (size_t)written >= sizeof(response) - used) {
-        free(members);
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
+    
+    strcat(response, "\r\n");
 
     free(members);
 
@@ -610,11 +593,15 @@ void handle_list_requests(
 
     // Send the response header.
     strcpy(response, "231 Request Listed\r\n");
-    send_all(client_fd, response, strlen(response));
+
+    if (send_all(client_fd, response, strlen(response)) < 0) {
+        free(requests);
+        return;
+    }
 
     // Send each request.
     for (int i = 0; i < count; i++) {
-        snprintf(
+        int written = snprintf(
             response,
             sizeof(response),
             "%ld|%ld|%ld|%s|%s\r\n",
@@ -625,12 +612,16 @@ void handle_list_requests(
             requests[i].created_at
         );
 
-        send_all(client_fd, response, strlen(response));
+        if (written < 0 || (size_t)written >= sizeof(response)) {
+            free(requests);
+            return;
+        }
+
+        send_all(client_fd, response, (size_t)written);
     }
 
     // End the response.
-    strcpy(response, "\r\n");
-    send_all(client_fd, response, strlen(response));
+    send_all(client_fd, "\r\n", 2);
 
     free(requests);
 }
@@ -948,13 +939,7 @@ void handle_list_invites(
         used += (size_t)written;
     }
 
-    int written = snprintf(response + used, sizeof(response) - used, "\r\n");
-    if (written < 0 || (size_t)written >= sizeof(response) - used) {
-        free(invites);
-        strcpy(response, "500 Server Error\r\n\r\n");
-        send_all(client_fd, response, strlen(response));
-        return;
-    }
+    strcat(response, "\r\n");
     free(invites);
 
     send_all(client_fd, response, strlen(response));

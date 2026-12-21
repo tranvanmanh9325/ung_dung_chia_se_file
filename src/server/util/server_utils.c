@@ -32,7 +32,6 @@ int hash_password(const char *raw_password, char *hash) {
 }
 
 int start_passive_listener(int client_fd) {
-    (void)client_fd;
     struct sockaddr_in addr = {0};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -49,7 +48,7 @@ int start_passive_listener(int client_fd) {
     }
 
     int bound = 0;
-    for (int port = PASSIVE_PORT_MIN; port <= PASSIVE_PORT_MAX; ++port) {
+    for (int port = PASSIVE_PORT_MIN; port <= PASSIVE_PORT_MAX; port++) {
         addr.sin_port = htons((unsigned short)port);
         if (bind(data_fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
             bound = 1;
@@ -222,7 +221,6 @@ int send_all(int socket_fd, const void *data, size_t length) {
         }
 
         if (sent == 0) {
-            errno = EPIPE;
             return -1;
         }
 
@@ -240,7 +238,6 @@ int recv_all(int socket_fd, void *buffer, size_t length) {
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) return -1;
         if (n == 0) {
-            errno = ECONNRESET;
             return -1;
         }
         total += (size_t)n;
@@ -265,33 +262,22 @@ int recv_until_terminator(
         return -1;
 
     while (total_received < capacity - 1) {
-        ssize_t received = recv(
-            socket_fd,
-            ptr + total_received,
-            1,
-            0
-        );
+        ssize_t received = recv(socket_fd, ptr + total_received, 1, 0);
 
         if (received < 0) {
-            if (errno == EINTR)
-                continue;
+            if (errno == EINTR) continue;
             return -1;
         }
 
         if (received == 0) {
-            errno = ECONNRESET;
             return -1;
         }
 
         total_received++;
 
-        if (total_received >= delimiter_length &&
-            memcmp(ptr + total_received - delimiter_length,
-                delimiter, delimiter_length) == 0) {
-
+        if (total_received >= delimiter_length && memcmp(ptr + total_received - delimiter_length, delimiter, delimiter_length) == 0) {
             total_received -= delimiter_length;
             ptr[total_received] = '\0';
-
             return 0;
         }
     }
@@ -303,7 +289,6 @@ int recv_until_terminator(
 // Send file from filepath
 int send_file(int socket_fd, const char *filepath, size_t size) {
     if (filepath == NULL) {
-        errno = EINVAL;
         return -1;
     }
 
@@ -312,7 +297,7 @@ int send_file(int socket_fd, const char *filepath, size_t size) {
         return -1;
     }
 
-    unsigned char buffer[64 * 1024];
+    unsigned char buffer[640 * BUFFER_SIZE];
     size_t remaining = size;
     int result = 0;
 
@@ -343,7 +328,6 @@ int send_file(int socket_fd, const char *filepath, size_t size) {
 // Receive file, write into the file at filepath
 int recv_file(int socket_fd, const char *filepath, size_t size) {
     if (filepath == NULL) {
-        errno = EINVAL;
         return -1;
     }
 
@@ -352,7 +336,7 @@ int recv_file(int socket_fd, const char *filepath, size_t size) {
         return -1;
     }
 
-    unsigned char buffer[64 * 1024];
+    unsigned char buffer[640 * BUFFER_SIZE];
     size_t remaining = size;
     int result = 0;
 
