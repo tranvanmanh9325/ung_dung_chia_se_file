@@ -64,12 +64,15 @@ void handle_list_directory(int fd, Session **head, long group, long dir,
     else if (group > 0 && dir >= 0) error = dir_access(conn, user, group, dir);
     if (error) {
         fs_send_status(fd, error);
+        fs_log(user, "LIST", dir, group, atoi(error));
         return;
     }
     Entry *list;
     int count;
-    if (entry_children(conn, group, dir, &list, &count) != 0) fs_send_status(fd, "500 Server Error");
+    int rc = entry_children(conn, group, dir, &list, &count);
+    if (rc != 0) fs_send_status(fd, "500 Server Error");
     else send_list(fd, list, count);
+    fs_log(user, "LIST", dir, group, rc == 0 ? 249 : 500);
     free(list);
 }
 

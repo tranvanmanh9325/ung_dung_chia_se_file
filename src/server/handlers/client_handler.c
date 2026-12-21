@@ -18,6 +18,27 @@ static void send_text(int client_fd, const char* msg) {
     send_all(client_fd, msg, strlen(msg));
 }
 
+/* Lấy user_id hiện tại của client_fd (-1 nếu chưa đăng nhập). */
+static long get_current_user_id(int client_fd) {
+    long uid = -1;
+    pthread_mutex_lock(&session_mutex);
+    for (Session* s = head; s != NULL; s = s->next) {
+        if (s->client_fd == client_fd) {
+            if (s->logged_in) uid = s->user_id;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&session_mutex);
+    return uid;
+}
+
+/* Ghi log ngắn gọn cho các lệnh (không dùng cho lệnh chứa mật khẩu). */
+static void log_cmd(int client_fd, const char* action, long group_id,
+                    long target_id, const char* status, const char* detail) {
+    log_activity(get_current_user_id(client_fd), "client", action,
+                 group_id, target_id, status, detail);
+}
+
 /* Đăng xuất: tìm session của client_fd rồi xóa trạng thái đăng nhập. */
 static void handle_logout_local(int client_fd) {
     long uid = -1;
@@ -107,6 +128,16 @@ void* handle_client(void* arg) {
                 handle_logout_local(client_fd);
             }
             continue;
+        } else if (strcmp(command, "QUIT") == 0) {
+            /* Cú pháp: QUIT (không có tham số) */
+            char cmd[32], extra;
+            if (sscanf(buf, "%31s %c", cmd, &extra) != 1) {
+                send_text(client_fd, "500 Server Error\r\n\r\n");
+                continue;
+            }
+            log_cmd(client_fd, "QUIT", 0, 0, "OK", "quit");
+            send_text(client_fd, "201 User Disconnected\r\n\r\n");
+            break;
         }
 
         // User stub
@@ -145,6 +176,7 @@ void* handle_client(void* arg) {
                 send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
+            log_cmd(client_fd, "GROUP_LIST", 0, 0, "INFO", "list groups");
             handle_see_all_groups(client_fd, &head, conn, &session_mutex);
             continue;
         } else if (strcmp(command, "GROUP_CREATE") == 0) {
@@ -159,6 +191,7 @@ void* handle_client(void* arg) {
                 send_all(client_fd, error, strlen(error));
                 continue;
             }
+            log_cmd(client_fd, "GROUP_CREATE", 0, 0, "INFO", group_name);
             handle_create_group(client_fd, &head, conn, group_name, &session_mutex);
             continue;
         } else if (strcmp(command, "GROUP_LEAVE") == 0) {
@@ -169,6 +202,7 @@ void* handle_client(void* arg) {
                 send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
+            log_cmd(client_fd, "GROUP_LEAVE", group_id, 0, "INFO", "leave group");
             handle_leave_group(client_fd, &head, group_id, conn, &session_mutex);
             continue;
         } else if (strcmp(command, "MEMBER_LIST") == 0) {
@@ -179,7 +213,7 @@ void* handle_client(void* arg) {
                 send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
-
+            log_cmd(client_fd, "MEMBER_LIST", group_id, 0, "INFO", "list members");
             handle_list_all_members(client_fd, &head, group_id, conn, &session_mutex);
             continue;
         } else if (strcmp(command, "SEARCH_GROUP") == 0) {
@@ -189,6 +223,7 @@ void* handle_client(void* arg) {
                 send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
+            log_cmd(client_fd, "SEARCH_GROUP", 0, 0, "INFO", keyword);
             handle_search_group(client_fd, &head, conn, keyword, &session_mutex);
             continue;
         }
@@ -202,6 +237,7 @@ void* handle_client(void* arg) {
                 send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
+            log_cmd(client_fd, "GROUP_JOIN", group_id, 0, "INFO", "join request");
             handle_create_request(client_fd, &head, group_id, conn, &session_mutex);
             continue;
         } else if (strcmp(command, "REQUEST_PROCESS") == 0) {
@@ -215,7 +251,7 @@ void* handle_client(void* arg) {
                 send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
-
+            log_cmd(client_fd, "REQUEST_PROCESS", group_id, user_id, "INFO", action);
             handle_process_request(client_fd, &head, group_id, user_id, action, conn, &session_mutex);
 
             continue;
@@ -226,6 +262,7 @@ void* handle_client(void* arg) {
                 send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
+            log_cmd(client_fd, "REQUEST_LIST", group_id, 0, "INFO", "list requests");
             handle_list_requests(client_fd, &head, group_id, conn, &session_mutex);
             continue;
         }
@@ -239,6 +276,7 @@ void* handle_client(void* arg) {
                 send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
+            log_cmd(client_fd, "INVITE", group_id, user_id, "INFO", "invite user");
             handle_create_invite(client_fd, &head, group_id, user_id, conn, &session_mutex);
             continue;
         } else if (strcmp(command, "INVITE_PROCESS") == 0) {
@@ -249,6 +287,7 @@ void* handle_client(void* arg) {
                 send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
+            log_cmd(client_fd, "INVITE_PROCESS", group_id, 0, "INFO", action);
             handle_process_invite(client_fd, &head, group_id, action, conn, &session_mutex);
             continue;
         } else if (strcmp(command, "INVITE_LIST") == 0) {
@@ -258,6 +297,7 @@ void* handle_client(void* arg) {
                 send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
                 continue;
             }
+            log_cmd(client_fd, "INVITE_LIST", 0, 0, "INFO", "list invites");
             handle_list_invites(client_fd, &head, conn, &session_mutex);
             continue;
         }
@@ -285,6 +325,8 @@ void* handle_client(void* arg) {
                 continue;
             }
 
+            log_cmd(client_fd, "UPLOAD", group_id, parent_id, "INFO", filename);
+
             printf("[SERVER] UPLOAD dispatched\n");
             fflush(stdout);
             handle_upload_file(client_fd, &head, conn, group_id, filename,
@@ -300,9 +342,12 @@ void* handle_client(void* arg) {
                 continue;
             }
 
+            log_cmd(client_fd, "DOWNLOAD", 0, entry_id, "INFO", "download file");
+
             handle_download_file(client_fd, &head, conn, entry_id);
             continue;
         } else {
+            log_cmd(client_fd, "UNKNOWN", 0, 0, "FAIL", command);
             send_all(client_fd, "500 Server Error\r\n\r\n", strlen("500 Server Error\r\n\r\n"));
             continue;
         }
