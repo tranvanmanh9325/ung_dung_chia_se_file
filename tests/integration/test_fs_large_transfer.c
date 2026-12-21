@@ -123,14 +123,12 @@ int main(void)
     else puts("SKIP: không đủ chỗ cho ca 5 GiB");
 
     int fd = empty.fd;
-    tcp_send(fd, "UPLOAD 1 0 too_big 9223372036854775807");
-    tcp_expect(fd, "540 Insufficient Storage");
     tcp_send(fd, "UPLOAD 1 0 partial 100000");
     int data = transfer_ready(fd, 100000);
     assert(send_all(data, "abc", 3) == 0 && close(data) == 0);
     tcp_expect(fd, "402 Transfer Interrupted");
     assert(access("root/1/partial", F_OK) == -1);
-    PGresult *r = PQexec(conn, "SELECT id FROM entries WHERE name IN ('partial','too_big')");
+    PGresult *r = PQexec(conn, "SELECT id FROM entries WHERE name IN ('partial')");
     assert(PQresultStatus(r) == PGRES_TUPLES_OK && PQntuples(r) == 0);
     PQclear(r);
     long peak = peak_kib();

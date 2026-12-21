@@ -24,6 +24,8 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+static pthread_mutex_t passive_mutex = PTHREAD_MUTEX_INITIALIZER;
+
 static int announce_passive_endpoint(int client_fd, int listener_fd) {
     struct sockaddr_in data_address = {0};
     socklen_t address_length = sizeof(data_address);
@@ -126,8 +128,20 @@ void handle_upload_file(int client_fd, Session **head, PGconn *conn, long group,
         return;
     }
 
+    char temp_path[MAX_PATH_LENGTH];
+    pthread_mutex_lock(&fs_tree_mutex);
+    int temp_result = fs_temp_name(group, "upload", temp_path, sizeof(temp_path));
+    pthread_mutex_unlock(&fs_tree_mutex);
+    if (temp_result < 0) {
+        strcpy(response, "500 Server Error\r\n\r\n");
+        send_all(client_fd, response, strlen(response));
+        return;
+    }
+
     printf("[UPLOAD] Opening passive listener\n");
+    pthread_mutex_lock(&passive_mutex);
     int listener_fd = start_passive_listener(client_fd);
+    pthread_mutex_unlock(&passive_mutex);
     if (listener_fd < 0 || announce_passive_endpoint(client_fd, listener_fd) < 0) {
         if (listener_fd >= 0) close(listener_fd);
         strcpy(response, "500 Server Error\r\n\r\n");
@@ -137,10 +151,14 @@ void handle_upload_file(int client_fd, Session **head, PGconn *conn, long group,
     }
 
     printf("[UPLOAD] Waiting for data connection\n");
+    const struct timeval accept_timeout = { .tv_sec = 60 };
+    setsockopt(listener_fd, SOL_SOCKET, SO_RCVTIMEO, &accept_timeout, sizeof(accept_timeout));
     int data_fd = accept(listener_fd, NULL, NULL);
+    int accept_error = errno;
     close(listener_fd);
     if (data_fd < 0) {
-        strcpy(response, "402 Transfer Interrupted\r\n\r\n");
+        strcpy(response, accept_error == EAGAIN || accept_error == EWOULDBLOCK
+            ? "406 Transfer Timeout\r\n\r\n" : "402 Transfer Interrupted\r\n\r\n");
         send_all(client_fd, response, strlen(response));
         printf("[UPLOAD] Data connection failed: %s\n", strerror(errno));
         return;
@@ -164,21 +182,35 @@ void handle_upload_file(int client_fd, Session **head, PGconn *conn, long group,
     }
 
     printf("[UPLOAD] Receiving file bytes\n");
-    if (recv_file(data_fd, file_path, size) < 0) {
+    if (recv_file(data_fd, temp_path, size) < 0) {
+        int receive_error = errno;
         close(data_fd);
-        unlink(file_path);
-        strcpy(response, "402 Transfer Interrupted\r\n\r\n");
+        unlink(temp_path);
+        strcpy(response, receive_error == ENOSPC ? "540 Insufficient Storage\r\n\r\n"
+            : receive_error == EAGAIN || receive_error == EWOULDBLOCK
+            ? "406 Transfer Timeout\r\n\r\n" : "402 Transfer Interrupted\r\n\r\n");
         send_all(client_fd, response, strlen(response));
         printf("[UPLOAD] Receive failed: %s\n", strerror(errno));
         return;
     }
     close(data_fd);
 
-    int entry_result = entry_create(conn, group, parent_id, name, "FILE",
-                                    session->user_id, NULL);
+    name_taken = false;
+    int entry_result = -1;
+    pthread_mutex_lock(&fs_tree_mutex);
+    if (entry_name_taken(conn, group, parent_id, name, &name_taken) == 0 && !name_taken) {
+        if (fs_rename_new(temp_path, file_path) != 0) {
+            name_taken = errno == EEXIST;
+        } else {
+            entry_result = entry_create(conn, group, parent_id, name, "FILE",
+                                        session->user_id, NULL);
+            if (entry_result != 0) unlink(file_path);
+        }
+    }
+    pthread_mutex_unlock(&fs_tree_mutex);
     if (entry_result != 0) {
-        unlink(file_path);
-        strcpy(response, entry_result == ENTRY_UNIQUE
+        unlink(temp_path);
+        strcpy(response, name_taken || entry_result == ENTRY_UNIQUE
             ? "527 File Already Exists\r\n\r\n" : "500 Server Error\r\n\r\n");
         send_all(client_fd, response, strlen(response));
         printf("[UPLOAD] Could not save file entry\n");
@@ -284,7 +316,9 @@ void handle_download_file(
     // Get the actual file size.
     size_t filesize = (size_t)file_stat.st_size;
 
+    pthread_mutex_lock(&passive_mutex);
     int listener_fd = start_passive_listener(client_fd);
+    pthread_mutex_unlock(&passive_mutex);
     if (listener_fd < 0) {
         fs_send_status(client_fd, "500 Server Error");
         return;
@@ -295,10 +329,14 @@ void handle_download_file(
         return;
     }
 
+    const struct timeval accept_timeout = { .tv_sec = 60 };
+    setsockopt(listener_fd, SOL_SOCKET, SO_RCVTIMEO, &accept_timeout, sizeof(accept_timeout));
     int data_fd = accept(listener_fd, NULL, NULL);
+    int accept_error = errno;
     close(listener_fd);
     if (data_fd < 0) {
-        fs_send_status(client_fd, "402 Transfer Interrupted");
+        fs_send_status(client_fd, accept_error == EAGAIN || accept_error == EWOULDBLOCK
+            ? "406 Transfer Timeout" : "402 Transfer Interrupted");
         return;
     }
 

@@ -9,6 +9,7 @@
 #include "../src/server/db/database.h"
 
 #define FS_TEST_PASSWORD "test-pass-07"
+#define FS_TEST_DATABASE "fileshare_hotfix_test"
 
 static inline void test_password_hash(char hash[crypto_pwhash_STRBYTES])
 {
@@ -38,13 +39,9 @@ static inline void sql(PGconn *conn, const char *cmd)
 
 static inline PGconn *test_db(void)
 {
-    assert(setenv("DATABASE_URL", "dbname=fileshare_test connect_timeout=3", 1) == 0);
+    assert(setenv("DATABASE_URL", "dbname=" FS_TEST_DATABASE " connect_timeout=3", 1) == 0);
     PGconn *conn = db_connect();
-    if (!conn) {
-        puts("SKIP: fileshare_test unavailable");
-        return NULL;
-    }
-    assert(strcmp(PQdb(conn), "fileshare_test") == 0);
+    assert(conn && strcmp(PQdb(conn), FS_TEST_DATABASE) == 0);
     sql(conn, "TRUNCATE users, groups, users_groups, entries, requests, invites RESTART IDENTITY CASCADE");
     sql(conn, "INSERT INTO users(name,password) VALUES ('owner','unused'),('member','unused'),('other','unused')");
     sql(conn, "INSERT INTO groups(name,dir_path,owner_id) VALUES ('g1','root/1',1),('g2','root/2',3)");
