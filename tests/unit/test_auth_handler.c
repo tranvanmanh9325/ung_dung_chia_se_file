@@ -1,116 +1,114 @@
-#include <assert.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <unistd.h>
+#include "../fs_handler_test.h"
+#include "../fs_test_dir.h"
+#include "../../src/server/handlers/auth_handlers.h"
+#include "../../src/server/util/logger.h"
+#include "../../src/server/db/repository/user_repo.h"
 
-#include "../../src/common/constants.h"
-#include "../../src/server/db/database.h"
-#include "../../src/server/handlers/client_handler.h"
-#include "../../src/server/util/server_utils.h"
-
-static void expect(int fd, const char *response)
+static void database_errors(TestClient *c, PGconn *conn)
 {
-    char buf[64];
-    size_t n = strlen(response);
-    assert(n <= sizeof(buf));
-    assert(recv_all(fd, buf, n));
-    assert(memcmp(buf, response, n) == 0);
-}
+    int fd = c->sv[0];
+    bool found;
+    User user;
+    assert(get_user_by_id(conn, 0, &user, &found) == -1);
+    assert(update_username(conn, 99999, "missing", &found) == 0 && !found);
+    assert(change_password(conn, 99999, FS_TEST_PASSWORD) == -1);
+    login_as(c, 99999);
+    handle_whoami(fd, &c->head, conn, &c->mutex);
+    reply_is(c, "452 Session Invalid");
+    handle_update_username(fd, &c->head, "missing", conn, &c->mutex);
+    reply_is(c, "500 Server Error");
+    handle_change_password(fd, &c->head, FS_TEST_PASSWORD, "new", conn, &c->mutex);
+    reply_is(c, "500 Server Error");
+    login_as(c, 1);
+    handle_whoami(fd, &c->head, NULL, &c->mutex);
+    reply_is(c, "500 Server Error");
+    handle_update_username(fd, &c->head, "has space", conn, &c->mutex);
+    reply_is(c, "512 Username Missing");
+    handle_update_username(fd, &c->head, "new", NULL, &c->mutex);
+    reply_is(c, "500 Server Error");
+    handle_change_password(fd, &c->head, NULL, "", conn, &c->mutex);
+    reply_is(c, "513 Password Missing");
+    handle_change_password(fd, &c->head, NULL, "new", NULL, &c->mutex);
+    reply_is(c, "500 Server Error");
 
-static void test_auth(PGconn *conn)
-{
-    int sv[2];
-    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
-    struct timeval timeout = { .tv_sec = 2 };
-    assert(setsockopt(sv[1], SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
-
-    char name[32];
-    snprintf(name, sizeof(name), "auth_test_%d", PQbackendPID(conn));
-    const char *password = "test_pass";
-    handle_register(sv[0], conn, name, password);
-    expect(sv[1], "500 Server Error\r\n");
-    handle_login(sv[0], conn, name, password);
-    expect(sv[1], "500 Server Error\r\n");
-    handle_logout(sv[0]);
-    expect(sv[1], "452 Session Invalid\r\n");
-
-    Session *s = calloc(1, sizeof(*s));
-    assert(s != NULL);
-    s->client_fd = sv[0];
-    add_session(s);
-
-    char long_name[MAX_USERNAME_LENGTH + 2], long_pass[MAX_PASSWORD_LENGTH + 2];
-    memset(long_name, 'x', sizeof(long_name) - 1);
-    memset(long_pass, 'x', sizeof(long_pass) - 1);
-    long_name[sizeof(long_name) - 1] = long_pass[sizeof(long_pass) - 1] = '\0';
-    handle_register(sv[0], conn, NULL, password);
-    expect(sv[1], "512 Username Missing\r\n");
-    handle_register(sv[0], conn, name, "");
-    expect(sv[1], "513 Password Missing\r\n");
-    handle_register(sv[0], conn, long_name, password);
-    expect(sv[1], "512 Username Missing\r\n");
-    handle_register(sv[0], conn, name, long_pass);
-    expect(sv[1], "513 Password Missing\r\n");
-    handle_register(sv[0], NULL, name, password);
-    expect(sv[1], "500 Server Error\r\n");
-    handle_register(sv[0], conn, name, password);
-    expect(sv[1], "210 Register Successful\r\n");
-    assert(!s->logged_in && s->user_id == 0);
-    handle_register(sv[0], conn, name, password);
-    expect(sv[1], "510 User Existed\r\n");
-
-    handle_login(sv[0], conn, "", password);
-    expect(sv[1], "511 Authentication Failed\r\n");
-    handle_login(sv[0], conn, name, NULL);
-    expect(sv[1], "511 Authentication Failed\r\n");
-    handle_login(sv[0], conn, name + 1, password);
-    expect(sv[1], "511 Authentication Failed\r\n");
-    handle_login(sv[0], conn, name, "wrong_pass");
-    expect(sv[1], "511 Authentication Failed\r\n");
-    handle_login(sv[0], NULL, name, password);
-    expect(sv[1], "500 Server Error\r\n");
-    assert(!s->logged_in && s->user_id == 0);
-    handle_login(sv[0], conn, name, password);
-    expect(sv[1], "211 Login Successful\r\n");
-    assert(s->logged_in && s->user_id > 0);
-    handle_login(sv[0], conn, name, password);
-    expect(sv[1], "514 Already Authenticated\r\n");
-
-    s->current_group_id = 10;
-    s->current_entry_id = 20;
-    strcpy(s->current_dir, "root/10/docs");
-    handle_logout(sv[0]);
-    expect(sv[1], "212 Logout Successful\r\n");
-    assert(!s->logged_in && s->user_id == 0);
-    assert(s->current_group_id == 0 && s->current_entry_id == 0);
-    const char empty_dir[sizeof(s->current_dir)] = {0};
-    assert(memcmp(s->current_dir, empty_dir, sizeof(empty_dir)) == 0);
-    handle_logout(sv[0]);
-    expect(sv[1], "452 Session Invalid\r\n");
-
-    remove_session(sv[0]);
-    assert(close(sv[0]) == 0);
-    assert(close(sv[1]) == 0);
+    sql(conn, "BEGIN");
+    sql(conn, "SET LOCAL search_path = pg_catalog");
+#define DB_ERROR(call) do { \
+        sql(conn, "SAVEPOINT failed_query"); \
+        call; \
+        reply_is(c, "500 Server Error"); \
+        assert(PQtransactionStatus(conn) == PQTRANS_INERROR); \
+        sql(conn, "ROLLBACK TO failed_query"); \
+        sql(conn, "RELEASE failed_query"); \
+    } while (0)
+    DB_ERROR(handle_register(fd, &c->head, "db_error", FS_TEST_PASSWORD, conn, &c->mutex));
+    DB_ERROR(handle_whoami(fd, &c->head, conn, &c->mutex));
+    DB_ERROR(handle_update_username(fd, &c->head, "new", conn, &c->mutex));
+    DB_ERROR(handle_change_password(fd, &c->head, NULL, "new", conn, &c->mutex));
+    login_as(c, 0);
+    DB_ERROR(handle_login(fd, &c->head, "owner", FS_TEST_PASSWORD, conn, &c->mutex));
+    sql(conn, "ROLLBACK");
+    sql(conn, "BEGIN");
+    sql(conn, "ALTER TABLE users ADD CHECK (name NOT IN ('refused','renamed')) NOT VALID");
+    DB_ERROR(handle_register(fd, &c->head, "refused", FS_TEST_PASSWORD, conn, &c->mutex));
+    login_as(c, 1);
+    DB_ERROR(handle_update_username(fd, &c->head, "renamed", conn, &c->mutex));
+    sql(conn, "ROLLBACK");
+#undef DB_ERROR
+    assert(check_username_exist(conn, "refused", &found) == 0 && !found);
+    assert(get_user_by_id(conn, 1, &user, &found) == 0 && found && !strcmp(user.name, "owner"));
 }
 
 int main(void)
 {
-    assert(setenv("DATABASE_URL", "dbname=fileshare_test", 1) == 0);
-    PGconn *conn = db_connect();
-    if (conn == NULL) {
-        puts("SKIP: test_auth_handler (fileshare_test)");
-        return 0;
-    }
-    PGresult *res;
-    assert(db_execute(conn, "BEGIN", 0, NULL, &res) == DB_EXECUTE_SUCCESS);
-    PQclear(res);
-    test_auth(conn);
-    assert(db_execute(conn, "ROLLBACK", 0, NULL, &res) == DB_EXECUTE_SUCCESS);
-    PQclear(res);
+    PGconn *conn=test_db();
+    char tmp[PATH_MAX];
+    fs_test_mkdir(tmp,"auth");
+    assert(logger_init("logs/server.log")==0);
+    TestClient c;
+    start_client(&c);
+    int fd=c.sv[0];
+    handle_whoami(fd,&c.head,conn,&c.mutex);
+    reply_is(&c,"515 User Not Authenticated");
+    handle_register(fd,&c.head,NULL,FS_TEST_PASSWORD,conn,&c.mutex);
+    reply_is(&c,"512 Username Missing");
+    handle_register(fd,&c.head,"auth_user","",conn,&c.mutex);
+    reply_is(&c,"513 Password Missing");
+    handle_register(fd,&c.head,"auth_user",FS_TEST_PASSWORD,NULL,&c.mutex);
+    reply_is(&c,"500 Server Error");
+    handle_register(fd,&c.head,"auth_user",FS_TEST_PASSWORD,conn,&c.mutex);
+    reply_is(&c,"210 Register Successful");
+    handle_register(fd,&c.head,"auth_user",FS_TEST_PASSWORD,conn,&c.mutex);
+    reply_is(&c,"510 User Existed");
+    handle_login(fd,&c.head,"auth_user","different-test-pass",conn,&c.mutex);
+    reply_is(&c,"511 Authentication Failed");
+    handle_login(fd,&c.head,"auth_user",FS_TEST_PASSWORD,conn,&c.mutex);
+    reply_is(&c,"211 Login Successful");
+    handle_login(fd,&c.head,"auth_user",FS_TEST_PASSWORD,conn,&c.mutex);
+    reply_is(&c,"514 Already Authenticated");
+    handle_update_username(fd,&c.head,"owner",conn,&c.mutex);
+    reply_is(&c,"516 Username Already Taken");
+    handle_change_password(fd,&c.head,"different-test-pass","new-test-pass",conn,&c.mutex);
+    reply_is(&c,"511 Authentication Failed");
+    handle_change_password(fd,&c.head,FS_TEST_PASSWORD,"new-test-pass",conn,&c.mutex);
+    reply_is(&c,"215 Password Changed");
+    handle_whoami(fd, NULL, conn, &c.mutex);
+    reply_is(&c,"452 Session Invalid");
+    Session *no_session = NULL;
+    handle_login(fd, &no_session, "owner", FS_TEST_PASSWORD, conn, &c.mutex);
+    reply_is(&c,"452 Session Invalid");
+    handle_whoami(fd, &no_session, conn, &c.mutex);
+    reply_is(&c,"452 Session Invalid");
+    handle_login(fd, &c.head, "", FS_TEST_PASSWORD, conn, &c.mutex);
+    reply_is(&c,"512 Username Missing");
+    handle_login(fd, &c.head, "owner", "", conn, &c.mutex);
+    reply_is(&c,"513 Password Missing");
+    handle_login(fd, &c.head, "owner", FS_TEST_PASSWORD, NULL, &c.mutex);
+    reply_is(&c,"500 Server Error");
+    database_errors(&c, conn);
+    stop_client(&c);
+    logger_close();
     db_disconnect(conn);
+    fs_test_rmdir(tmp);
     puts("PASS: test_auth_handler");
-    return 0;
 }
