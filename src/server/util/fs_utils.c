@@ -14,6 +14,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <sys/fcntl.h>
 
 pthread_mutex_t fs_tree_mutex = PTHREAD_MUTEX_INITIALIZER;
 

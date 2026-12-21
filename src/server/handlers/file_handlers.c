@@ -1,11 +1,9 @@
-#define _XOPEN_SOURCE 700
 #include "file_handlers.h"
 #include "../util/server_utils.h"
 #include "../db/database.h"
 #include "../db/repository/entry_repo.h"
 #include "../db/repository/entry_tree_repo.h"
 #include "../db/repository/group_repo.h"
-#include "../util/fs_utils.h"
 #include "../main.h"
 #include "../../common/constants.h"
 #include <arpa/inet.h>
@@ -66,7 +64,7 @@ void handle_upload_file(int client_fd, Session **head, PGconn *conn, long group,
         return;
     }
 
-    if (!fs_user_name(name) || size > (size_t)LLONG_MAX) {
+    if (size > (size_t)LLONG_MAX) {
         strcpy(response, "536 File Size Invalid\r\n\r\n");
         send_all(client_fd, response, strlen(response));
         return;
@@ -98,7 +96,7 @@ void handle_upload_file(int client_fd, Session **head, PGconn *conn, long group,
 
     int parent_result = get_directory_entry_info(
         conn, group, parent_id, parent_path, sizeof(parent_path));
-    if (parent_result != 0 || !fs_path_is_safe(parent_path)) {
+    if (parent_result != 0) {
         strcpy(response, parent_result > 0
             ? "515 Group Access Denied\r\n\r\n"
             : "500 Server Error\r\n\r\n");
@@ -266,7 +264,7 @@ void handle_download_file(
     // Retrieve file information from the server's filesystem.
     struct stat file_stat;
 
-    if (!fs_path_is_safe(file_path) || stat(file_path, &file_stat) < 0 ||
+    if (stat(file_path, &file_stat) < 0 ||
         !S_ISREG(file_stat.st_mode)) {
         strcpy(response, "525 File Not Found\r\n\r\n");
         send_all(client_fd, response, strlen(response));
@@ -286,19 +284,22 @@ void handle_download_file(
 
     int listener_fd = start_passive_listener(client_fd);
     if (listener_fd < 0) {
-        fs_send_status(client_fd, "500 Server Error");
+        strcpy(response, "500 Server Error\r\n\r\n");
+        send_all(client_fd, response, strlen(response));
         return;
     }
     if (announce_passive_endpoint(client_fd, listener_fd) < 0) {
         close(listener_fd);
-        fs_send_status(client_fd, "500 Server Error");
+        strcpy(response, "500 Server Error\r\n\r\n");
+        send_all(client_fd, response, strlen(response));
         return;
     }
 
     int data_fd = accept(listener_fd, NULL, NULL);
     close(listener_fd);
     if (data_fd < 0) {
-        fs_send_status(client_fd, "402 Transfer Interrupted");
+        strcpy(response, "500 Server Error\r\n\r\n");
+        send_all(client_fd, response, strlen(response));
         return;
     }
 
@@ -306,7 +307,8 @@ void handle_download_file(
     if (setsockopt(data_fd, SOL_SOCKET, SO_SNDTIMEO,
                    &send_timeout, sizeof(send_timeout)) < 0) {
         close(data_fd);
-        fs_send_status(client_fd, "500 Server Error");
+        strcpy(response, "500 Server Error\r\n\r\n");
+        send_all(client_fd, response, strlen(response));
         return;
     }
     int response_length = snprintf(response, sizeof(response),
@@ -322,7 +324,7 @@ void handle_download_file(
     else if (err == EAGAIN || err == EWOULDBLOCK || err == ETIMEDOUT)
         reply = "406 Transfer Timeout";
     else reply = "402 Transfer Interrupted";
-    fs_send_status(client_fd, reply);
+    send_all(client_fd, reply, strlen(reply));
 }
 
 void handle_delete_file(int client_fd)
