@@ -1,61 +1,31 @@
 # ung_dung_chia_se_file
 
-Ứng dụng chia sẻ file cho môn Lập trình mạng.
+Ứng dụng chia sẻ file theo nhóm cho môn Thực hành Lập trình mạng IT4062.
 
-Trong Ubuntu trên WSL, cài công cụ build và đo coverage:
+## Chuẩn bị trên WSL
 
-```sh
-sudo apt install build-essential libpq-dev gcovr
-```
+Cần Ubuntu WSL, PostgreSQL cục bộ, role PostgreSQL trùng tên user WSL có
+quyền tạo CSDL và các gói `build-essential`, `pkg-config`, `libpq-dev`,
+`libsodium-dev`, `postgresql`, `gcovr`, `valgrind` và `netcat-openbsd`.
+Từ PowerShell, bật PostgreSQL bằng `wsl -u root -e /usr/sbin/service postgresql start`.
 
-Tại thư mục repo:
-
-```sh
-make all
-./bin/server
-./bin/client
-make test
-make coverage
-make clean
-```
-
-Các test đơn vị chạy độc lập. Test tích hợp dùng CSDL `fileshare_test`.
-
-Với công cụ để mã hoá mật khẩu người dùng, sử dụng thư viện `libsodium`.
-
-Trong WSL:
-```sh
-sudo apt install libsodium-dev
-```
-
-Trong MacOS sử dụng Homebrew
-```sh
-brew install libsodium
-brew install libpq
-```
-
-## PostgreSQL cho test trên WSL
-
-Từ PowerShell tại thư mục repo, lấy tên user WSL mặc định rồi chạy script bằng root.
-
-```powershell
-$wslUser = (wsl -e id -un | Select-Object -Last 1).Trim()
-wsl -u root -e sh scripts/setup_db.sh $wslUser
-```
-
-Script cài PostgreSQL nếu thiếu, khởi động dịch vụ và nạp schema vào
-`fileshare_test`.
-
-## Chạy server, client, test
-
-Trong Ubuntu WSL, bật PostgreSQL và dùng cổng tương ứng qua `PGPORT` (mặc định 5432).
-`tests/setup_test_db.sh` tạo lại các bảng trong `fileshare_test`.
+Từ gốc repo trong WSL, tạo CSDL test nếu chưa có. Script nạp lại schema,
+vì vậy chỉ chạy trên CSDL dành riêng cho test.
 
 ```sh
+pg_lsclusters
+psql -XAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='fileshare_hotfix_test'" | grep -qx 1 || createdb fileshare_hotfix_test
 sh tests/setup_test_db.sh
-make -C tests server client
-DATABASE_URL=dbname=fileshare_test ./build/server
-# Mở terminal khác trong repo
-./build/client
-make -C tests test
+make -C tests server client test
 ```
+
+## Chạy và kiểm thử
+
+- Bản build thường nằm ở `build/normal/server` và `build/normal/client`.
+  Đặt `DATABASE_URL` trỏ tới CSDL riêng khi chạy demo. Client menu nối
+  `127.0.0.1:8001`. Có thể dùng OpenBSD netcat cho kênh điều khiển.
+- UPLOAD và DOWNLOAD dùng kết nối dữ liệu riêng. Sau dòng 264 là một cổng
+  TCP thập phân trong dải 50000–50199. Client giữ IP của phiên điều khiển.
+- [Hướng dẫn kiểm thử](docs/TESTING.md) có danh sách bài, lượt ASan/UBSan,
+  coverage toàn server và hai bài tải 50 client.
+- [Giao thức file và thư mục](docs/FS_INTEGRATION.md) có cú pháp và trình tự truyền.
