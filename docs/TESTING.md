@@ -1,97 +1,84 @@
-# Kiểm thử file và thư mục
+# Kiểm thử trên WSL
 
-Chạy trong Ubuntu WSL với PostgreSQL cục bộ và các gói `build-essential`,
-`pkg-config`, `libpq-dev`, `libsodium-dev`, `gcovr`, `valgrind`.
-**Bộ test xóa dữ liệu trong `fileshare_test`.** Script setup tạo lại các
-bảng, còn các bài có fixture chạy `TRUNCATE` và nạp dữ liệu mẫu. Chỉ dùng
-CSDL dành riêng cho test và chạy các lượt tuần tự.
+Chuẩn bị PostgreSQL và CSDL theo [README](../README.md). Bộ test chỉ dùng
+`fileshare_hotfix_test`. Script setup tạo lại các bảng, còn fixture nạp
+dữ liệu bằng TRUNCATE. Chạy các lệnh kiểm thử tuần tự để tránh chồng dữ liệu.
+Các lượt đo dùng PostgreSQL 16 trên cổng 5432.
+
+## Build và chạy
+
+Từ gốc repo trong WSL:
 
 ```sh
-sudo service postgresql start
-pg_lsclusters
 sh tests/setup_test_db.sh
 make -C tests clean
-FS_TEST_DIR=/tmp make -C tests server client test
-FS_TEST_DIR=/tmp make -C tests SAN=1 server client test
-FS_TEST_DIR=/tmp FS_FAST_TRANSFER=1 make -C tests coverage
-make -C tests load N=50
-make -C tests SAN=1 load N=50
-```
-
-Nếu cổng 5432 đã có tiến trình lắng nghe, dùng
-`sudo pg_ctlcluster 16 main start -o "-p 5433"` rồi `export PGPORT=5433`.
-Các lượt kiểm thử đăng nhập dùng PostgreSQL 16.16 tại cổng 5432.
-
-## Kiểm tra trên hai hệ thống tệp
-
-```sh
-disk=$(mktemp -d /mnt/d/fileshare-auth-XXXXXX)
-FS_TEST_DIR="$disk" make -C tests SKIP_LARGE=1 server client test
-FS_TEST_DIR="$disk" make -C tests SKIP_LARGE=1 SAN=1 server client test
+FS_TEST_DIR=/tmp make -j8 -C tests server client test
+FS_TEST_DIR=/tmp make -j8 -C tests SAN=1 server client test
+disk=$(mktemp -d /mnt/d/fileshare-hotfix-XXXXXX)
+FS_TEST_DIR="$disk" make -j8 -C tests server client test
+FS_TEST_DIR="$disk" make -j8 -C tests SAN=1 server client test
 rmdir "$disk"
 ```
 
-Hai lượt trên `/mnt/d` pass 10/10, ở bản thường và ASan/UBSan. Trên DrvFS,
-`A.txt` bị từ chối khi `a.txt` đã tồn tại và nội dung file
-cũ giữ nguyên. Ca quyền `chmod 0000` in `SKIP` vì DrvFS không áp dụng
-mode đó.
+Các bài đơn vị kiểm tài khoản, phiên, logger, mạng, phản hồi nhóm khi lỗi
+CSDL, và các thao tác file/thư mục. Các bài tích hợp kiểm hai client qua
+TCP, quyền nhóm và duyệt yêu cầu/lời mời, repository PostgreSQL, bộ xử lý
+lệnh của client mới, các thao tác file/thư mục và truyền file lớn. Smoke
+test chạy REGISTER rồi LOGIN trên server mới dựng.
 
-## Phạm vi
+| Bộ | Bài kiểm thử |
+|---|---|
+| Smoke | `fs_smoke` |
+| Tài khoản, phiên và nhóm | `test_auth_handler`, `test_session`, `test_group_db_errors`, `test_group_protocol`, `test_server_e2e` |
+| Mạng và nhật ký | `test_net_io`, `test_logger` |
+| CSDL file/thư mục | `test_entry_repo`, `test_fs_entry_tree_repo` |
+| File/thư mục | `test_fs_dir`, `test_fs_dir_ops`, `test_fs_file_ops`, `test_fs_members`, `test_fs_utils`, `test_fs_e2e` |
+| Truyền file và client | `test_fs_transfer_faults`, `test_fs_large_transfer`, `test_fs_client_cmd` |
 
-- Test cấp handler dùng socketpair hoặc TCP loopback và PostgreSQL thử nghiệm.
-  Server test build trực tiếp từ `src/`. Smoke test dùng `REGISTER` rồi
-  `LOGIN <username> <password>`. Các test TCP còn lại nạp hash libsodium
-  vào CSDL test. Ca tích hợp xác nhận mã 514 khi đăng nhập trùng và mã 211
-  sau khi ngắt phiên cũ. Test dọn `logs/` trong thư mục tạm khi kết thúc.
-- Test truyền dữ liệu kiểm SHA-256 sau roundtrip cho file rỗng, 1 GiB và
-  5 GiB từ nguồn sparse. Một client khác truyền 64 MiB cùng lúc với ca 1 GiB.
-  Bài test đăng nhập xong tất cả client rồi lấy `VmHWM` làm mốc. Đỉnh RAM
-  sau truyền phải tăng dưới 64 MiB so với mốc này. Hai lượt đầy đủ trên
-  `/tmp` pass 11/11. Mốc đo là 72.996 KiB ở bản thường và 82.048 KiB ở
-  bản ASan/UBSan, với mức tăng 0 KiB ở cả hai lượt. Test tiêm lỗi kiểm tra
-  phản hồi 406, 540 và dọn file dở. Các lượt đo nhanh dùng
-  `FS_FAST_TRANSFER=1` để truyền file 1 MiB.
-- Thử menu bằng cách chạy server cổng 8001, mở `./build/client` ở terminal
-  khác, đăng nhập bằng tên tài khoản và mật khẩu rồi chọn 7–17. Test tự
-  động kiểm tra dựng lệnh, phản hồi đóng khung và danh sách 500 dòng.
-- Test TCP đọc 264, mở socket dữ liệu, đọc 260/261 trên socket điều khiển rồi
-  kiểm tra đúng số byte và EOF trên socket dữ liệu. Test giữ các ca upload
-  tranh tên với RENAME và hai upload cùng tên, kiểm tra SHA-256 của file thắng.
-  Ca ngắt socket dữ liệu trả 402, dọn `.upload-*` và vẫn xử lý lệnh tiếp theo
-  trên socket điều khiển. Thêm `FS_TEST_WAIT_PASSIVE=1` khi chạy test để chờ
-  timeout listener thực tế, xác nhận 406, listener đã đóng và file tạm đã dọn.
+Bài truyền file kiểm byte và SHA-256 cho 0 B, 64 MiB, 1 GiB và 5 GiB.
+Ca 64 MiB và 1 GiB chạy song song. Bài đo `VmHWM` sau khi các tài khoản
+đăng nhập, rồi so với đỉnh sau truyền. Cần chỗ trống cho file nguồn, bản trên
+server và bản tải về. DrvFS kiểm va chạm tên hoa/thường và bỏ qua riêng bước
+`chmod 0000` khi ổ gắn không áp dụng quyền đó.
 
-## Tải qua TCP
+Bộ test đọc một cổng thập phân trong phản hồi 264, dải 50000–50199, rồi
+đọc 260 và 261 trên socket điều khiển. Ca lỗi kiểm 402, 406, 540, dọn file
+tạm và kiểm tên đích khi chốt upload. Đặt thêm `FS_TEST_WAIT_PASSIVE=1`
+cho lượt thường nếu muốn kiểm timeout listener 60 giây trên socket thật.
 
-Máy đo dùng Ubuntu 24.04.4 trong WSL2, 10 CPU logic, khoảng 9,7 GiB RAM
-và PostgreSQL 16.16. Mỗi client dùng một tài khoản và sở hữu một nhóm thử.
-Mỗi client chạy năm lượt MKDIR, UPLOAD, LIST, DOWNLOAD, RENAME và DELETE.
-Thời gian toàn lượt có tính thời gian chờ các client đăng nhập. Độ trễ là
-trung bình trên các thao tác thành công.
+## Coverage và Memcheck
 
-| Build server | Client | Thao tác | Lỗi | Thao tác/giây | Độ trễ TB |
-|---|---:|---:|---:|---:|---:|
-| Thường | 50 | 1500 | 0 | 337,6 | 77,77 ms |
-| ASan/UBSan | 50 | 1500 | 0 | 433,0 | 64,70 ms |
+```sh
+FS_TEST_DIR=/tmp FS_FAST_TRANSFER=1 make -j8 -C tests coverage
+export FS_TEST_DIR=/tmp FS_TEST_SERVER="$PWD/build/normal/server"
+for name in fs_utils logger net_io session fs_client_cmd fs_transfer_faults fs_e2e group_db_errors group_protocol; do
+    valgrind --leak-check=full --error-exitcode=1 "build/normal/test_$name" || exit 1
+done
+```
 
-Valgrind Memcheck báo 0 lỗi và 0 byte còn cấp phát ở 9 binary test nhẹ.
-Helgrind báo 0 lỗi cho bài MOVE_DIR hai luồng khi dùng suppression cho
-stack thoát của `libp11-kit`.
+`gcovr` sinh `build/fs-coverage.json` cho tám module file/thư mục và
+`build/server-coverage.json` cho toàn bộ file C trong `src/server/`, gồm
+`main.c`. Hai báo cáo dùng cùng một lượt test. Cờ `FS_FAST_TRANSFER=1`
+dùng file nhỏ trong lượt đo coverage. Các lượt đầy đủ ở trên vẫn truyền 5 GiB.
 
-## Coverage dòng
+## Tải TCP với 50 client
 
-Đo bằng `gcovr`. Báo cáo JSON nằm trong `build/fs-coverage.json`.
-Lượt đo nhanh giữ các ca giao thức và lỗi, dùng file 1 MiB cho ca song song.
-Cả chín file đạt ít nhất 90%. Tổng số dòng đã chạy là 842/889.
+```sh
+FS_TEST_DIR=/tmp make -j8 -C tests load N=50
+FS_TEST_DIR=/tmp make -j8 -C tests SAN=1 load N=50
+FS_TEST_DIR=/tmp make -j8 -C tests load-auth N=50
+FS_TEST_DIR=/tmp make -j8 -C tests SAN=1 load-auth N=50
+```
 
-| File | Dòng chạy / số dòng đo | Coverage |
-|---|---:|---:|
-| `fs_utils.c` | 118/127 | 92,9% |
-| `entry_tree_repo.c` | 121/123 | 98,4% |
-| `member_handlers.c` | 26/26 | 100% |
-| `dir_handlers.c` | 74/79 | 93,7% |
-| `file_ops_handlers.c` | 118/122 | 96,7% |
-| `dir_ops_handlers.c` | 108/114 | 94,7% |
-| `fs_commands.c` | 89/91 | 97,8% |
-| `fs_dispatch.c` | 13/13 | 100% |
-| `file_handlers.c` | 175/194 | 90,2% |
+- `load` cấp tài khoản và nhóm trước khi đo. Mỗi client chạy năm vòng
+  MKDIR, UPLOAD, LIST, DOWNLOAD, RENAME, DELETE. Tổng dự kiến 1.500 thao tác.
+- `load-auth` đo REGISTER, LOGIN, GROUP_CREATE, GROUP_LIST, GROUP_JOIN,
+  REQUEST_LIST, REQUEST_PROCESS, MEMBER_LIST và LOGOUT. Mỗi client tạo một
+  nhóm, xin vào nhóm kế bên và duyệt yêu cầu nhóm mình. Tổng dự kiến 450 thao
+  tác.
+- Sáu lượt REGISTER/LOGIN được phép chạy cùng lúc qua semaphore. Mỗi lần
+  băm hoặc xác minh mật khẩu dùng khoảng 64 MiB. Thông lượng tính cả thời
+  gian chờ semaphore và đồng bộ. Độ trễ từng lệnh tính từ lúc gửi đến lúc
+  nhận phản hồi. Kết quả in số thao tác, số lỗi, độ trễ từng lệnh và đỉnh RAM
+  tiến trình server. Có thể chạy `grep '^MemAvailable:' /proc/meminfo`
+  trong cửa sổ WSL khác để theo dõi RAM trống lúc đo.
