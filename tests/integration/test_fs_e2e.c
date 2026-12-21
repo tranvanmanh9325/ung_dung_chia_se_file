@@ -118,8 +118,7 @@ static void case_collision(int fd)
     if (!base || strncmp(base, "/mnt/d/", 7)) return;
     expect_upload(fd, "UPLOAD 3 0 a.txt 3", "abc");
     assert(access("root/3/A.txt", F_OK) == 0);
-    int channel = start_upload(fd, "A.txt");
-    assert(send_all(channel, "xyz", 3) == 0 && close(channel) == 0);
+    tcp_send(fd, "UPLOAD 3 0 A.txt 3");
     tcp_expect(fd, "527 File Already Exists");
     tcp_send(fd, "MKDIR 3 0 A.txt");
     tcp_expect(fd, "528 Directory Already Exists");
@@ -173,6 +172,8 @@ int main(void)
     tcp_expect(owner, "515 Group Access Denied");
     tcp_send(owner, "UPLOAD 1 50 note 0");
     tcp_expect(owner, "515 Group Access Denied");
+    tcp_send(owner, "UPLOAD 1 0 note 0");
+    tcp_expect(owner, "404 Storage Temporarily Unavailable");
     tcp_send(owner, "DOWNLOAD 0");
     tcp_expect(owner, "525 File Not Found");
     tcp_send(owner, "GROUP_CREATE integration");
